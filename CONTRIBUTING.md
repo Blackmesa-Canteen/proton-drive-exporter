@@ -1,0 +1,62 @@
+# Contributing
+
+Thanks for your interest. Please read this before opening a pull request.
+
+## The one rule: no write operations, ever
+
+This tool is read-only toward the Proton account. Pull requests that add, enable or prepare any
+write operation will be closed, however small or optional. That includes:
+
+- Adding a `proton-drive` subcommand to `src/protonCli/allowlist.ts` other than read-only ones,
+  or spawning the CLI any way other than `runProtonCli()` (no shell, no `exec`).
+- Restoring, renaming, moving, trashing, uploading, sharing or editing anything in Drive.
+- Typing into a document, sending keyboard input in the editor, or clicking anything other than
+  the allowlisted Download menu entries.
+- Reading, storing or logging passwords, tokens, cookies, keyring entries or keys.
+- Calling Proton's HTTP API directly, or decoding Proton's private document format.
+
+Changes to the allowlist, the spawn wrapper or the browser guard rails need a maintainer review
+and a test proving the guarantee still holds.
+
+## Development setup
+
+Requirements: Node.js 22 LTS or newer (see `.nvmrc`) and pnpm through Corepack.
+
+```sh
+corepack enable pnpm   # uses the pnpm version pinned in package.json
+pnpm install
+```
+
+Before pushing, run:
+
+```sh
+pnpm lint        # eslint and prettier --check
+pnpm typecheck   # tsc over src/ and test/
+pnpm test        # vitest unit tests
+pnpm build
+```
+
+`pnpm format` fixes formatting. Unit tests never touch a real Proton account; nothing in CI may
+either.
+
+## Dependencies
+
+Keep them few and widely used. Versions are pinned exactly (`pnpm add --save-exact`) and the
+lockfile is committed. Explain any new dependency in the pull request.
+
+## Commits and pull requests
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`,
+  `test:`, `chore:`, `refactor:`, `ci:`). Signed commits are recommended.
+- No DCO or CLA: by contributing you agree your work is released under the MIT licence.
+- Update `CHANGELOG.md` under "Unreleased" for user-visible changes.
+- Keep pull requests focused; include tests for new pure modules.
+- Never commit exported documents, manifests from a real account, screenshots, browser profiles
+  or logs containing personal data.
+
+## Reporting bugs and security issues
+
+Bugs: open an issue with steps to reproduce, without personal data. Security issues: follow
+[SECURITY.md](SECURITY.md) and report privately.
+
+By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
