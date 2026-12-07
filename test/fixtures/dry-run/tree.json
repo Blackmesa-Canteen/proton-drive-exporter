@@ -1,0 +1,97 @@
+{
+  "/my-files": [
+    {
+      "uid": "fakeVolume0001==~fakeLink0010==",
+      "parentUid": "fakeVolume0001==~fakeRoot0001==",
+      "name": { "ok": true, "value": "Notes" },
+      "type": "folder",
+      "ownedBy": { "email": "owner@example.com" }
+    },
+    {
+      "uid": "fakeVolume0001==~fakeLink0004==",
+      "parentUid": "fakeVolume0001==~fakeRoot0001==",
+      "name": { "ok": true, "value": "Budget 2026" },
+      "type": "file",
+      "mediaType": "application/vnd.proton.sheet",
+      "ownedBy": { "email": "owner@example.com" }
+    },
+    {
+      "uid": "fakeVolume0001==~fakeLink0002==",
+      "parentUid": "fakeVolume0001==~fakeRoot0001==",
+      "name": { "ok": true, "value": "Photos of whiteboard.png" },
+      "type": "file",
+      "mediaType": "image/png",
+      "activeRevision": { "claimedSize": 1203344, "storageSize": 1205000 },
+      "ownedBy": { "email": "owner@example.com" }
+    },
+    {
+      "uid": "fakeVolume0001==~fakeLink0007==",
+      "parentUid": "fakeVolume0001==~fakeRoot0001==",
+      "name": { "ok": false, "error": { "name": "", "error": "Failed to decrypt" } },
+      "type": "folder",
+      "ownedBy": {}
+    }
+  ],
+  "/my-files/Notes": [
+    {
+      "uid": "fakeVolume0001==~fakeLink0003==",
+      "parentUid": "fakeVolume0001==~fakeLink0010==",
+      "name": { "ok": true, "value": "Meeting notes" },
+      "type": "file",
+      "mediaType": "application/vnd.proton.doc",
+      "ownedBy": { "email": "owner@example.com" }
+    },
+    {
+      "uid": "fakeVolume0001==~fakeLink0011==",
+      "parentUid": "fakeVolume0001==~fakeLink0010==",
+      "name": { "ok": true, "value": "todo.txt" },
+      "type": "file",
+      "mediaType": "text/plain",
+      "totalStorageSize": 120,
+      "ownedBy": { "email": "owner@example.com" }
+    },
+    {
+      "uid": "fakeVolume0001==~fakeLink0012==",
+      "parentUid": "fakeVolume0001==~fakeLink0010==",
+      "name": { "ok": true, "value": "Empty" },
+      "type": "folder",
+      "ownedBy": { "email": "owner@example.com" }
+    }
+  ],
+  "/my-files/Notes/Empty": [],
+  "/devices": [
+    {
+      "uid": "fakeVolume0002==~fakeDevice01==",
+      "name": { "ok": true, "value": "Laptop" },
+      "type": "linux",
+      "rootFolderUid": "fakeVolume0002==~fakeRoot0002=="
+    }
+  ],
+  "/devices/Laptop": [
+    {
+      "uid": "fakeVolume0002==~fakeLink0100==",
+      "parentUid": "fakeVolume0002==~fakeRoot0002==",
+      "name": { "ok": true, "value": "Projects" },
+      "type": "folder",
+      "ownedBy": { "email": "owner@example.com" }
+    },
+    {
+      "uid": "fakeVolume0002==~fakeLink0102==",
+      "parentUid": "fakeVolume0002==~fakeRoot0002==",
+      "name": { "ok": true, "value": "backup.tar" },
+      "type": "file",
+      "mediaType": "application/x-tar",
+      "ownedBy": { "email": "owner@example.com" }
+    }
+  ],
+  "/devices/Laptop/Projects": [
+    {
+      "uid": "fakeVolume0002==~fakeLink0101==",
+      "parentUid": "fakeVolume0002==~fakeLink0100==",
+      "name": { "ok": true, "value": "Roadmap" },
+      "type": "file",
+      "mediaType": "application/vnd.proton.doc",
+      "ownedBy": { "email": "owner@example.com" }
+    }
+  ]
+}

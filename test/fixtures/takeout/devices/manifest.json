@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "path": "Laptop/backup.tar",
+      "uid": "fakeVolume0002==~fakeLink0102==",
+      "size": 52428800
+    }
+  ],
+  "skippedItems": [
+    {
+      "path": "Laptop/Projects/Roadmap",
+      "uid": "fakeVolume0002==~fakeLink0101==",
+      "originalName": "Roadmap",
+      "reason": "Docs or Sheets are not supported in takeout."
+    }
+  ],
+  "errors": []
+}
