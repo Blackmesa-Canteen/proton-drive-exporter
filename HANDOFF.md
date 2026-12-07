@@ -115,8 +115,9 @@ Proton Terms (https://proton.me/legal/terms, modified 2026-11-05)
 Verify each against the real CLI (`proton-drive <cmd> --help`, `--json` runs) or in the
 first headed prototype. Record the answer in this file.
 
-- [ ] Exact flag names of `filesystem download` (`--recursive`, `--preserve=timestamps`,
+- [x] Exact flag names of `filesystem download` (`--recursive`, `--preserve=timestamps`,
       conflict strategy flags) and of `takeout run` (`--include` repeatable vs comma list).
+      VERIFIED 2026-12-08: 0.9.0 has NO --recursive and NO --preserve. `filesystem download [-f STRATEGY] [-d STRATEGY] path... localFolder`; -f rename|remove|skip, -d merge|rename|remove|skip. `takeout run [-i INCLUDE...] localFolder`, --include repeatable ("May be repeated").
 - [ ] Whether `takeout run --json` prints only the final manifest or also progress lines
       on stdout (the source suggests progress goes to stderr when `--json` is set).
 - [ ] Whether `filesystem list --json` of `/shared-with-me` includes `ownedBy.email` for
@@ -129,8 +130,75 @@ first headed prototype. Record the answer in this file.
 - [ ] Whether `download-odt` is visible for this account (feature flag).
 - [ ] Time to editor readiness; pick a robust readiness signal (visible
       `document-name-dropdown` plus iframe load) rather than fixed sleeps.
-- [ ] libsecret availability on the owner's Fedora session for the CLI login (should be
+- [x] libsecret availability on the owner's Fedora session for the CLI login (should be
       fine on GNOME; document the `pass` fallback).
+      VERIFIED 2026-12-08: login via browser worked; `filesystem list / --json` returns the 10 sections with exit 0.
+
+Added with the M2 implementation (2026-12-08). Phase 2 was built and tested only against the
+mock page in `test/e2e-mock/page/`; nothing below has been checked against real Proton.
+
+- [ ] Whether `type=` in the editor URL must match the node kind. For queue entries of kind
+      `unknown` the tool opens `type=doc`, reads the kind from the Download submenu, and reloads
+      with `type=sheet` for a Sheet. This assumes a Sheet opened with `type=doc` still renders
+      the header and a Sheets Download menu (not an error page or a broken editor).
+- [ ] Menu mechanics: `dropdown-download` opens its submenu on click (not hover only), and
+      whether the menu stays open or closes after a format click (the code handles both).
+- [ ] Modal detection: any visible `[role="dialog"]`, `[role="alertdialog"]` or `dialog[open]`
+      before the menu is opened skips the document as `blocked-by-dialog`. Unknown whether the
+      editor normally shows onboarding, "what's new", upsell or notice modals on open (which
+      would skip every document), and whether Proton's own dropdown really uses
+      `role="dialog"` (the reason the check stops once the menu is opened).
+- [ ] Trashed detection relies on the modal text "is in trash" (English UI). In another UI
+      language a trashed document is reported as `blocked-by-dialog` instead.
+- [ ] Session expiry and first login land on `account.proton.me` (any path), or on a
+      `/login`/`/signin` path of a proton.me host. After the user presses Enter the tool reloads
+      the editor URL itself; unknown whether Proton returns there on its own.
+- [ ] Origin allowlist: the editor and its login work with every request and WebSocket outside
+      `proton.me` and its subdomains aborted (no third-party CDN, captcha or font host needed),
+      and with service workers blocked (`serviceWorkers: 'block'`, so no request bypasses the
+      route). Browser-internal traffic (component updates, Safe Browsing) is not routed by
+      Playwright and is not covered by the allowlist.
+- [ ] Readiness: visible `document-name-dropdown`, child frames loaded, then 1.5 s settle. Unknown
+      whether the export then already contains the full, decrypted document (a too-early export
+      could produce an empty or partial file), and whether 60 s readiness and 120 s download
+      timeouts suit large documents.
+- [ ] Target names: the file is placed at `<section>/<skipped item path>.<ext>`; the editor's
+      own download name (`<title>.<ext>`) is ignored. Unknown whether the skipped item `path`
+      of a Doc/Sheet ever carries an extension of its own, and whether takeout's per-file
+      manifests (`<name>.manifest.json`) can clash with the phase 2 sidecar
+      `<name>.<ext>.manifest.json` (the collision logic treats either as occupied).
+- [ ] How long a login in the persistent profile lasts between runs, and whether Proton asks
+      for extra verification when the profile is reused.
+- [ ] `proton-drive auth logout` (run without `--json`): output and exit code, also when no one
+      is logged in.
+- [ ] One unplanned observation: during M2 development a unit test that was missing its phase 2
+      stub launched the real headed browser once (2026-12-08 10:45, not logged in, fresh
+      profile, since deleted). It loaded docs.proton.me, then every `page.goto` failed with
+      "Target page, context or browser has been closed". Cause unknown (window closed by hand,
+      the app closing or replacing the tab, or a crash). Watch for this in the first headed run.
+      Unit tests now point Playwright at a missing browser folder so this cannot recur.
+
+### 3a. Verified on 2026-12-08 against proton-drive 0.9.0 (linux-x64, checksum pinned), SDK js@0.22.2
+
+- `version --json` prints TEXT, not JSON (three lines: `Proton Drive CLI cli-drive@0.9.0+75612299`,
+  `Proton Drive SDK js@0.22.2+75612299`, `You are running the latest version.`). It performs an
+  update check over the network. `parseVersionOutput` extracts 0.9.0 / 0.22.2 from it.
+- `filesystem list / --json` → `[{"path":"/my-files"},{"path":"/devices"},{"path":"/shared-by-me"},
+  {"path":"/shared-with-me"},{"path":"/trash"},{"path":"/albums"},{"path":"/photos"},
+  {"path":"/photos-shared-by-me"},{"path":"/photos-shared-with-me"},{"path":"/photos-trash"}]`.
+- Node JSON from `filesystem list /my-files --json`: `uid` (`volumeId~linkId`), `parentUid`,
+  `name{ok,value}`, `keyAuthor{ok,value}`, `nameAuthor{ok,value}`, `directRole` (string),
+  `ownedBy{email}`, `type` (`"folder"`, lowercase), `isShared`, `isSharedByUrl`, `creationTime`,
+  `modificationTime` (ISO strings), `folder{isImported}`, `treeEventScopeId`. **`mediaType` is
+  absent on folders.** File-node fields (activeRevision etc.) still to record.
+- Global options are only `-h/--help`, `-j/--json`, `-v/--verbose`.
+- Remote paths are POSIX; `/` in names is escaped with a backslash; **node UIDs may replace
+  names**, e.g. `/shared-with-me/NODE-UID/file.txt`. This removes the duplicate-share-name
+  ambiguity for M3: address shared roots by UID, never by name.
+- Help texts: takeout "never changes anything in your account ... Proton Docs or Sheets are not
+  supported yet"; download "Proton Docs or Sheets will be skipped."
+- Still unverified: `takeout run --json` stdout, section manifest contents, file-node JSON,
+  `filesystem info --json` shape, every editor/browser assumption in section 3.
 
 ## 4. Milestones with acceptance criteria
 
@@ -226,3 +294,20 @@ M5 v0.1.0 release.
   real takeout, record the real shapes, tick HANDOFF section 3, tighten the schemas.
 - Accepted API shapes: `collectDocsQueue → {queue, invalid}`, `readSectionManifests →
   {sections, missing}`, `runTakeout → {runManifest, exitCode}`.
+
+2026-12-08, M2 Docs/Sheets export through the web editor (reviewed and accepted)
+- Verified by the reviewer: lint, typecheck, 264 unit tests, build, and 11 mock end-to-end tests
+  pass (Chromium downloaded to ~/.cache/ms-playwright by `playwright install chromium`).
+- Read and accepted: the single `clickAllowed()` with a hard test-id allowlist, ESLint rules that
+  reject any other click, keyboard, typing, script injection, cookie or storage access in
+  src/docsExport; origin allowlist aborting every request and WebSocket outside proton.me with
+  service workers blocked; login pages pause for the user and are never automated; atomic
+  no-overwrite placement with sha256 sidecars and resume; pacing with backoff and a
+  consecutive-failure stop.
+- Incident (agent-reported, reviewer-verified): during development a unit test lacking a phase 2
+  stub launched a headed browser to docs.proton.me once at ~10:45. Nobody was logged in, nothing
+  was downloaded, no credentials involved; the created profile directory was deleted (confirmed
+  absent). Fix accepted: vitest sets PLAYWRIGHT_BROWSERS_PATH to a non-existent folder so unit
+  tests can never launch a browser, and the test is stubbed.
+- Everything about the real editor remains UNVERIFIED (section 3). Next: first headed export of
+  one real Doc and one real Sheet with the owner present, then tick or fix.

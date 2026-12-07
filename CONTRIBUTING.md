@@ -34,10 +34,20 @@ pnpm lint        # eslint and prettier --check
 pnpm typecheck   # tsc over src/ and test/
 pnpm test        # vitest unit tests
 pnpm build
+pnpm test:e2e    # phase 2 against a local mock of the Docs editor (headless Chromium)
 ```
 
 `pnpm format` fixes formatting. Unit tests never touch a real Proton account; nothing in CI may
-either.
+either. Unit tests must stub `runDocsExport` (see `test/unit/runExport.test.ts`); the unit test
+config points Playwright at a missing browser folder so a forgotten stub fails instead of
+opening `docs.proton.me`.
+
+`pnpm test:e2e` needs Playwright's Chromium once: `pnpm exec playwright install chromium`
+(about 150 MB). Without it the suite is skipped with a message. The mock page in
+`test/e2e-mock/page/` mirrors the Docs host UI test ids; keep it in step with
+`src/docsExport/selectors.ts`. Browser code in `src/docsExport/` may only navigate and click
+through `clickAllowed()`; ESLint rejects keyboard input, typing, script injection and cookie
+access there.
 
 ## Dependencies
 

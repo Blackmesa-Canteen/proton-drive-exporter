@@ -3,9 +3,10 @@
 A read-only, offline export of a whole Proton Drive account on Linux: regular files, device
 backups, photos, and Proton Docs and Sheets as real office files (docx, xlsx and friends).
 
-> **Status: pre-alpha.** Phase 1 (files, device backups and photos through the official CLI)
-> and the dry run work; exporting Docs and Sheets through the web editor is the next milestone
-> (see `PLAN.md`).
+> **Status: pre-alpha.** Phase 1 (files, device backups and photos through the official CLI),
+> the dry run and phase 2 (Docs and Sheets through the web editor) are implemented. Phase 2 is
+> tested only against a local mock of the editor so far, not yet against real Proton (see
+> `HANDOFF.md` section 3 for what is still unverified).
 
 This project is not affiliated with, endorsed by or supported by Proton AG.
 
@@ -64,20 +65,27 @@ exported, it is protected only by your local disk. Export to an encrypted destin
 example a LUKS volume, an encrypted home directory or a gocryptfs folder, and delete exports you
 no longer need.
 
-Error screenshots, saved when a document fails to export, can show document content. They are
-stored under `<out>/_errors/`; pass `--no-screenshots` to disable them.
+Error screenshots, saved when a document fails to export or is blocked by a dialog, can show
+document content. They are stored under `<out>/_errors/` (mode 0600); pass `--no-screenshots` to
+disable them.
+
+The browser profile (see below) holds your Proton web session. It lives in your user data
+folder with mode 0700; `--logout-after` deletes it.
 
 `--verbose` logging includes document names, IDs and local paths. Default logging does not.
 
 ## Install
 
-Not published yet. Requirements: Linux, Node.js 22 LTS or newer, and the official `proton-drive`
-CLI. From a checkout:
+Not published yet. Requirements: Linux, Node.js 22 LTS or newer, the official `proton-drive`
+CLI, and for Docs and Sheets a Chromium-based browser for Playwright. From a checkout:
 
 ```sh
 corepack enable pnpm
 pnpm install
 pnpm build
+# Once, for Docs and Sheets: Playwright's own Chromium (about 150 MB) ...
+pnpm exec playwright install chromium
+# ... or skip that and use an installed Google Chrome with --browser-channel chrome
 ```
 
 ## Usage
@@ -102,17 +110,65 @@ pnpm dev --out ~/Exports/proton --include my-files --include photos
 - Without `--dry-run`, the tool asks for confirmation, runs `proton-drive takeout run` for the
   selected sections (`my-files`, `devices`, `photos`, `revisions`), reads the takeout manifests,
   and writes `<out>/exporter-manifest.json` with a phase 1 summary and the queue of Docs and
-  Sheets that takeout skipped. Exporting that queue arrives in the next milestone.
+  Sheets that takeout skipped.
+- Then phase 2 exports that queue (see below) and adds its result to `exporter-manifest.json`.
 - `--include shared-with-me` and `--include trash` are accepted but not implemented yet.
 - With `--non-interactive` (or when stdin is not a terminal) there are no prompts; the result is
   printed as JSON on stdout and human-readable text goes to stderr. The exit code is 1 when
-  preflight fails or takeout reported errors.
+  preflight fails, takeout reported errors, or a Doc or Sheet failed to export.
+
+### Phase 2: Docs and Sheets
+
+```sh
+# Everything: files first, then Docs and Sheets.
+pnpm dev --out ~/Exports/proton --docs-formats docx,md --sheets-formats xlsx
+# Files only; Docs and Sheets later:
+pnpm dev --out ~/Exports/proton --skip-docs
+pnpm dev --out ~/Exports/proton --only-docs
+```
+
+- After phase 1 the tool asks "Export N Docs/Sheets through the web editor?" and opens a browser
+  window. Each document is opened in the real Proton editor
+  (`https://docs.proton.me/doc?type=doc|sheet&mode=open&volumeId=...&linkId=...`), and the tool
+  clicks the document title menu, **Download**, and the chosen format. Nothing else is clicked,
+  no key is ever pressed, and the PDF entry is never used.
+- One tab, one document at a time, a random pause between documents (`--pace`, default 2-5 s).
+  A failed document is tried up to 3 times, waiting 30 s and then 2 minutes; after the third
+  failure it is recorded as failed and the tool waits 5 minutes before the next one. After 3
+  failed documents in a row the tool stops: interactively it asks you to look at the browser
+  window first and lets you continue or stop; with `--non-interactive` it exits with code 1.
+- Files land next to where the document lives in your Drive:
+  `<out>/<section>/<path>/<name>.<ext>`. An existing file is never overwritten; a clash gets
+  `-1`, `-2` before the extension. Each export gets `<file>.manifest.json` with the node IDs,
+  kind, format, size, SHA-256, export time, editor URL and tool version.
+- Re-running is safe: a document whose `.manifest.json` exists and whose file still has the
+  recorded SHA-256 is skipped without opening the browser.
+- A document that opens behind a dialog (for example "is in trash") is skipped and a screenshot
+  is saved under `<out>/_errors/` (unless `--no-screenshots`).
+- `--only-docs` skips preflight and phase 1 and reads the queue from an existing
+  `<out>/exporter-manifest.json`. `--skip-docs` stops after phase 1, without a browser.
+- The browser only reaches `proton.me` and its subdomains; every other request is blocked.
+
+**Logging in.** The tool never logs in for you and never sees your password. The browser keeps
+its own profile, by default `~/.local/share/proton-drive-exporter/browser-profile` on Linux
+(`$XDG_DATA_HOME` is respected; other systems use their usual data folder), with mode 0700. If
+Proton shows its login page, the tool pauses with "Log in in the browser window, then press
+Enter": log in (including two-factor) in that window yourself, then press Enter. This needs an
+interactive terminal and a visible browser; with `--headless` or `--non-interactive` the run
+stops and tells you to run once interactively first. The login stays in the profile for later
+runs. `--ephemeral-profile` uses a temporary profile instead (deleted at the end, so you log in
+every run).
+
+**`--logout-after`** runs `proton-drive auth logout` at the end (removes the official CLI's
+session from the OS keyring) and deletes the browser profile folder above (removes the Proton
+web session, cookies and cache of that profile). The summary prints what was removed.
 
 Main options: `--out <dir>`, `--include <section>` (repeatable: `my-files`, `devices`, `photos`,
 `revisions`, `shared-with-me`, `trash`), `--docs-formats <list>`, `--sheets-formats <list>`,
 `--pace <min>-<max>`, `--headless`, `--browser-channel <chromium|chrome|msedge>`,
-`--logout-after`, `--ephemeral-profile`, `--dry-run`, `--non-interactive`, `--cli-path <path>`,
-`--allow-unverified-cli`.
+`--logout-after`, `--ephemeral-profile`, `--dry-run`, `--only-docs`, `--skip-docs`,
+`--non-interactive`, `--cli-path <path>`, `--allow-unverified-cli`, `--no-screenshots`,
+`--verbose`.
 
 ## Development and AI assistance
 
