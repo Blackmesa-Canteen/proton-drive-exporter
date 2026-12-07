@@ -1,0 +1,55 @@
+name: Dependabot auto-merge
+
+# Auto-approves and enables auto-merge for LOW-RISK Dependabot PRs only:
+#   * patch or minor updates (never majors), AND
+#   * development dependencies (`direct:development`) or GitHub Actions updates.
+#
+# Runtime (production) dependencies and all major bumps are deliberately left for human
+# review: they ship to users and can change behaviour or the supply-chain surface of
+# this tool. Anything this workflow does not recognise (including an empty update-type,
+# which can happen for grouped PRs) falls through to manual review.
+#
+# `gh pr merge --auto` only merges once the branch-protection required checks (CI) pass,
+# so "auto-merge" must be enabled in the repo settings and CI marked as required.
+#
+# Security: this runs on `pull_request_target` with a write token. It therefore NEVER
+# checks out or executes code from the PR; it only calls the GitHub API.
+
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  automerge:
+    name: Approve and auto-merge safe updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    permissions:
+      contents: write # enable auto-merge
+      pull-requests: write # approve the PR
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Approve and enable auto-merge
+        if: >-
+          ${{
+            (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+             steps.metadata.outputs.update-type == 'version-update:semver-minor') &&
+            (steps.metadata.outputs.dependency-type == 'direct:development' ||
+             steps.metadata.outputs.package-ecosystem == 'github_actions' ||
+             steps.metadata.outputs.package-ecosystem == 'github-actions')
+          }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --squash "$PR_URL"

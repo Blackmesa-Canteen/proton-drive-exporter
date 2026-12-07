@@ -1,0 +1,102 @@
+name: Release
+
+# Runs when a `v*` tag is pushed. Simple on purpose; it will be tuned later.
+#
+# What it does: test + build, generate a CycloneDX SBOM, pack the npm tarball and
+# record its SHA-256, create a GitHub release with the SBOM and checksums attached,
+# then publish to npm with provenance.
+#
+# Prerequisite: the repository secret NPM_TOKEN (an npm automation/granular token with
+# publish rights) MUST exist, otherwise the publish step fails (continue-on-error is
+# false, so the whole run goes red on purpose). GitHub cannot test a secret in `if:`.
+# If you switch to npm trusted publishing (OIDC), remove NODE_AUTH_TOKEN below.
+#
+# `id-token: write` is required for `--provenance` (npm provenance attestation).
+# The tag must match the `version` in package.json.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, release and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # npm provenance
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Check tag matches package.json version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "Tag ${TAG} does not match package.json version v${version}" >&2
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      # Pinned version so a compromised "latest" cannot alter release artefacts.
+      # `--omit dev` limits the SBOM to runtime dependencies.
+      - name: Generate CycloneDX SBOM
+        run: pnpm dlx @cyclonedx/cyclonedx-npm@7.0.1 --omit dev --output-format JSON --output-file sbom.cdx.json
+
+      - name: Pack tarball and compute checksums
+        run: |
+          mkdir -p release-assets
+          pnpm pack --pack-destination release-assets
+          cp sbom.cdx.json release-assets/
+          cd release-assets
+          sha256sum -- *.tgz sbom.cdx.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.tgz
+            release-assets/sbom.cdx.json
+            release-assets/SHA256SUMS.txt
+
+      - name: Publish to npm with provenance
+        continue-on-error: false
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: pnpm publish --provenance --access public --no-git-checks

@@ -1,0 +1,63 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Do NOT paste passwords, tokens, cookies, session data or
+        file contents from your Proton account. Redact file names if they are sensitive.
+        For security problems use private vulnerability reporting instead (see SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Command line used (with flags) and the phase where it failed.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: proton-drive-exporter version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      placeholder: "22.x"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Fedora 43, macOS 15, Windows 11"
+    validations:
+      required: true
+  - type: input
+    id: cli-version
+    attributes:
+      label: Official proton-drive CLI version
+      description: Output of the CLI's version command, if the problem involves Phase 1.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Redact personal data first. This is rendered as code.
+      render: shell
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmations
+      options:
+        - label: I removed credentials, tokens, cookies and personal file contents from this report.
+          required: true
