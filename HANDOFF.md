@@ -212,3 +212,17 @@ M5 v0.1.0 release.
   typecheck/eslint; .prettierignore for the planning docs.
 - Follow-up for M1: tighten ESLint so `node:child_process` is importable only from
   src/protonCli/spawn.ts (currently only `exec`/`execSync` and the bare specifier are blocked).
+
+2026-12-08, M1 preflight, takeout wrapper, Docs/Sheets queue, dry run (reviewed and accepted)
+- Verified by the reviewer: lint, typecheck, 179 tests, build all pass; `dist/cli.js --dry-run`
+  without the binary exits 1 with the download/verify instruction.
+- Read and accepted: checksum verification streams SHA-512 and refuses unknown binaries before
+  executing them; `locateCli` ignores relative PATH entries; takeout argv goes through the
+  allowlist with one `--include` per section; queue kind resolution and the dry-run walk are
+  sequential with a 200 ms pause; the interactive not-logged-in loop only re-probes, never logs in.
+- The official binary was still absent, so every output-shape assumption (version JSON, login
+  error text, takeout stdout, `filesystem info` JSON, skipped-item paths) remains UNVERIFIED and
+  is documented in code. First task once the owner installs and logs in: run the dry run and the
+  real takeout, record the real shapes, tick HANDOFF section 3, tighten the schemas.
+- Accepted API shapes: `collectDocsQueue → {queue, invalid}`, `readSectionManifests →
+  {sections, missing}`, `runTakeout → {runManifest, exitCode}`.

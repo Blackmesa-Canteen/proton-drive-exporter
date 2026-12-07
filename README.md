@@ -3,8 +3,9 @@
 A read-only, offline export of a whole Proton Drive account on Linux: regular files, device
 backups, photos, and Proton Docs and Sheets as real office files (docx, xlsx and friends).
 
-> **Status: pre-alpha.** Nothing is exported yet. The command line, configuration and safety
-> rails are in place; the export itself is being built milestone by milestone (see `PLAN.md`).
+> **Status: pre-alpha.** Phase 1 (files, device backups and photos through the official CLI)
+> and the dry run work; exporting Docs and Sheets through the web editor is the next milestone
+> (see `PLAN.md`).
 
 This project is not affiliated with, endorsed by or supported by Proton AG.
 
@@ -81,17 +82,49 @@ pnpm build
 
 ## Usage
 
-Placeholder until the first release. The command line is already defined:
+Log in to the official CLI first, outside this tool: `proton-drive auth login`. Every run starts
+with a preflight: it locates `proton-drive` (`--cli-path`, `PATH`, `~/.local/bin`), refuses a
+binary whose SHA-512 is not pinned in `cli-checksums.json` (override: `--allow-unverified-cli`),
+reads `proton-drive version --json` and checks the login with `filesystem list /`.
 
 ```sh
 pnpm dev --help
-pnpm dev --out ~/Exports/proton --include my-files --include photos --dry-run
+# List what would be exported, without downloading anything:
+pnpm dev --out ~/Exports/proton --dry-run
+# Phase 1: download files, device backups and photos with `proton-drive takeout run`:
+pnpm dev --out ~/Exports/proton --include my-files --include photos
 ```
+
+- `--dry-run` walks `/my-files` and every device with `filesystem list`, one folder at a time with
+  a short pause, and prints counts of files, folders, bytes, Docs and Sheets (`--verbose` adds
+  the paths of the Docs and Sheets). It also writes `<out>/dry-run.json` when the output folder
+  can be created. Photos and revisions are not counted in a dry run.
+- Without `--dry-run`, the tool asks for confirmation, runs `proton-drive takeout run` for the
+  selected sections (`my-files`, `devices`, `photos`, `revisions`), reads the takeout manifests,
+  and writes `<out>/exporter-manifest.json` with a phase 1 summary and the queue of Docs and
+  Sheets that takeout skipped. Exporting that queue arrives in the next milestone.
+- `--include shared-with-me` and `--include trash` are accepted but not implemented yet.
+- With `--non-interactive` (or when stdin is not a terminal) there are no prompts; the result is
+  printed as JSON on stdout and human-readable text goes to stderr. The exit code is 1 when
+  preflight fails or takeout reported errors.
 
 Main options: `--out <dir>`, `--include <section>` (repeatable: `my-files`, `devices`, `photos`,
 `revisions`, `shared-with-me`, `trash`), `--docs-formats <list>`, `--sheets-formats <list>`,
 `--pace <min>-<max>`, `--headless`, `--browser-channel <chromium|chrome|msedge>`,
-`--logout-after`, `--ephemeral-profile`, `--dry-run`, `--non-interactive`.
+`--logout-after`, `--ephemeral-profile`, `--dry-run`, `--non-interactive`, `--cli-path <path>`,
+`--allow-unverified-cli`.
+
+## Development and AI assistance
+
+This project is written with the help of AI coding assistants (Anthropic's Claude models),
+working from a human-written plan and under human direction. Every change is reviewed by the
+maintainer before it is committed: the checks are run again by hand, the security-relevant code
+is read, and claims in the assistant's reports are verified rather than trusted. The research
+behind the design, the plan and the hand-off brief for implementers are in the repository
+(`INVESTIGATION.md`, `PLAN.md`, `HANDOFF.md`) so that anyone can audit how decisions were made.
+
+If you find a defect, please report it like any other bug; the maintainer is responsible for the
+code regardless of how it was produced.
 
 ## Contributing and security
 
