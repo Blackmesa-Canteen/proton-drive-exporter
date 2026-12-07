@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+
+import { isInteractive } from '../../src/tui/interactive.js';
+import { PLACEHOLDER_PREFLIGHT, formatPreflight } from '../../src/tui/preflight.js';
+import {
+  ASCII_SYMBOLS,
+  UNICODE_SYMBOLS,
+  getSymbols,
+  supportsUnicode,
+} from '../../src/tui/symbols.js';
+import { formatWelcome } from '../../src/tui/welcome.js';
+
+describe('isInteractive', () => {
+  it('requires a TTY on stdin and no --non-interactive', () => {
+    expect(isInteractive({ nonInteractive: false, stdinIsTTY: true })).toBe(true);
+    expect(isInteractive({ nonInteractive: true, stdinIsTTY: true })).toBe(false);
+    expect(isInteractive({ nonInteractive: false, stdinIsTTY: false })).toBe(false);
+  });
+});
+
+describe('symbols', () => {
+  it('falls back to ASCII on dumb and Linux console terminals', () => {
+    expect(supportsUnicode({ TERM: 'dumb' }, 'linux')).toBe(false);
+    expect(supportsUnicode({ TERM: 'linux' }, 'linux')).toBe(false);
+    expect(supportsUnicode({ TERM: 'xterm-256color' }, 'linux')).toBe(true);
+    expect(supportsUnicode({}, 'win32')).toBe(false);
+    expect(supportsUnicode({ WT_SESSION: '1' }, 'win32')).toBe(true);
+    expect(getSymbols(false)).toBe(ASCII_SYMBOLS);
+    expect(getSymbols(true)).toBe(UNICODE_SYMBOLS);
+  });
+
+  it('uses only ASCII characters in the fallback set', () => {
+    for (const symbol of Object.values(ASCII_SYMBOLS)) {
+      expect(symbol).toMatch(/^[\x20-\x7e]+$/);
+    }
+  });
+});
+
+describe('welcome', () => {
+  it('states the read-only and no-credential promises', () => {
+    const text = formatWelcome(ASCII_SYMBOLS);
+    expect(text).toContain('Never changes anything in your Proton account');
+    expect(text).toContain('Never asks for, reads or stores your Proton password');
+    expect(text).toContain('2.10');
+  });
+});
+
+describe('preflight panel', () => {
+  it('renders the placeholder as not checked', () => {
+    expect(formatPreflight(PLACEHOLDER_PREFLIGHT, ASCII_SYMBOLS)).toEqual([
+      'Official CLI    [ ] not located',
+      'Checksum        [ ] not checked',
+      'CLI version     [ ] unknown',
+      'SDK version     [ ] unknown',
+      'Logged in       [ ] not checked',
+    ]);
+  });
+
+  it('renders fake checked data and the login hint', () => {
+    const lines = formatPreflight(
+      {
+        cliPath: '/usr/local/bin/proton-drive',
+        checksumVerified: true,
+        cliVersion: '0.9.0',
+        sdkVersion: '0.25.0',
+        loggedIn: false,
+      },
+      ASCII_SYMBOLS,
+    );
+    expect(lines).toEqual([
+      'Official CLI    [ok] /usr/local/bin/proton-drive',
+      'Checksum        [ok] SHA-512 verified',
+      'CLI version     0.9.0',
+      'SDK version     0.25.0',
+      'Logged in       [x] no',
+      '',
+      'Log in outside this tool with: proton-drive auth login',
+    ]);
+  });
+});

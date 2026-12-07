@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-08T09:00:00.000Z",
+  "finishedAt": "2026-12-08T09:42:17.512Z",
+  "cliVersion": "0.9.0",
+  "sdkVersion": "0.25.0",
+  "included": ["my-files", "devices", "photos"],
+  "sections": {
+    "my-files": { "manifest": "my-files/manifest.json" },
+    "devices": { "manifest": "devices/manifest.json" },
+    "photos": { "manifest": "photos/manifest.json" }
+  }
+}

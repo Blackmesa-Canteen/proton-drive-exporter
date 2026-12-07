@@ -1,0 +1,191 @@
+import path from 'node:path';
+
+import { z } from 'zod';
+
+/** Sections the user can include. The first four map to `takeout run --include`. */
+export const SECTIONS = [
+  'my-files',
+  'devices',
+  'photos',
+  'revisions',
+  'shared-with-me',
+  'trash',
+] as const;
+export type Section = (typeof SECTIONS)[number];
+
+/** Default sections (PLAN.md 3.1): revisions, shared-with-me and trash are opt-in. */
+export const DEFAULT_SECTIONS: readonly Section[] = ['my-files', 'devices', 'photos'];
+
+/** Formats offered by the Docs editor's Download menu (PDF opens a print modal: excluded). */
+export const DOCS_FORMATS = ['docx', 'odt', 'html', 'txt', 'md'] as const;
+export type DocsFormat = (typeof DOCS_FORMATS)[number];
+export const DEFAULT_DOCS_FORMATS: readonly DocsFormat[] = ['docx'];
+
+/** Formats offered by the Sheets editor's Download menu. */
+export const SHEETS_FORMATS = ['xlsx', 'csv', 'tsv'] as const;
+export type SheetsFormat = (typeof SHEETS_FORMATS)[number];
+export const DEFAULT_SHEETS_FORMATS: readonly SheetsFormat[] = ['xlsx'];
+
+export const BROWSER_CHANNELS = ['chromium', 'chrome', 'msedge'] as const;
+export type BrowserChannel = (typeof BROWSER_CHANNELS)[number];
+
+/** Lowest allowed pause between documents, in seconds. A guardrail against `--pace 0`. */
+export const PACE_FLOOR_SECONDS = 1;
+export const DEFAULT_PACE: Pace = { minSeconds: 2, maxSeconds: 5 };
+
+export const DEFAULT_OUT_DIR = 'proton-drive-export';
+
+export class ConfigError extends Error {
+  override readonly name = 'ConfigError';
+}
+
+export const PaceSchema = z
+  .object({
+    minSeconds: z.number().finite().min(PACE_FLOOR_SECONDS),
+    maxSeconds: z.number().finite().min(PACE_FLOOR_SECONDS),
+  })
+  .refine((pace) => pace.maxSeconds >= pace.minSeconds, {
+    message: 'pace maximum must be greater than or equal to the minimum',
+  });
+export type Pace = z.infer<typeof PaceSchema>;
+
+export const ExportConfigSchema = z.strictObject({
+  outDir: z.string().min(1),
+  include: z.array(z.enum(SECTIONS)).min(1),
+  docsFormats: z.array(z.enum(DOCS_FORMATS)).min(1),
+  sheetsFormats: z.array(z.enum(SHEETS_FORMATS)).min(1),
+  pace: PaceSchema,
+  headless: z.boolean(),
+  browserChannel: z.enum(BROWSER_CHANNELS),
+  logoutAfter: z.boolean(),
+  ephemeralProfile: z.boolean(),
+  dryRun: z.boolean(),
+  nonInteractive: z.boolean(),
+  cliPath: z.string().min(1).optional(),
+  allowUnverifiedCli: z.boolean(),
+  screenshots: z.boolean(),
+  verbose: z.boolean(),
+});
+export type ExportConfig = z.infer<typeof ExportConfigSchema>;
+
+const PACE_PATTERN = /^\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*$/;
+
+/** Parses `--pace <min>-<max>` (seconds, decimals allowed). Enforces the 1 s floor. */
+export function parsePace(value: string): Pace {
+  const match = PACE_PATTERN.exec(value);
+  if (!match) {
+    throw new ConfigError(`invalid pace "${value}": expected <min>-<max> in seconds, e.g. 2-5`);
+  }
+  const minSeconds = Number(match[1]);
+  const maxSeconds = Number(match[2]);
+  if (minSeconds < PACE_FLOOR_SECONDS) {
+    throw new ConfigError(
+      `invalid pace "${value}": the minimum pause is ${PACE_FLOOR_SECONDS} s between documents`,
+    );
+  }
+  if (maxSeconds < minSeconds) {
+    throw new ConfigError(`invalid pace "${value}": max must be greater than or equal to min`);
+  }
+  return { minSeconds, maxSeconds };
+}
+
+function splitList(value: string): string[] {
+  return value
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.length > 0);
+}
+
+function parseChoiceList<T extends string>(
+  value: string,
+  allowed: readonly T[],
+  label: string,
+): T[] {
+  const items = splitList(value);
+  if (items.length === 0) {
+    throw new ConfigError(`${label}: at least one format is required`);
+  }
+  const result: T[] = [];
+  for (const item of items) {
+    if (item === 'pdf') {
+      throw new ConfigError(`${label}: pdf is not supported (the editor opens a print dialog)`);
+    }
+    if (!(allowed as readonly string[]).includes(item)) {
+      throw new ConfigError(`${label}: unknown format "${item}" (allowed: ${allowed.join(', ')})`);
+    }
+    if (!result.includes(item as T)) result.push(item as T);
+  }
+  return result;
+}
+
+export function parseDocsFormats(value: string): DocsFormat[] {
+  return parseChoiceList(value, DOCS_FORMATS, '--docs-formats');
+}
+
+export function parseSheetsFormats(value: string): SheetsFormat[] {
+  return parseChoiceList(value, SHEETS_FORMATS, '--sheets-formats');
+}
+
+/** Parses one `--include` value (a section name, or a comma-separated list of them). */
+export function parseSections(value: string): Section[] {
+  const items = splitList(value);
+  if (items.length === 0) throw new ConfigError('--include: section name is required');
+  for (const item of items) {
+    if (!(SECTIONS as readonly string[]).includes(item)) {
+      throw new ConfigError(
+        `--include: unknown section "${item}" (allowed: ${SECTIONS.join(', ')})`,
+      );
+    }
+  }
+  return items as Section[];
+}
+
+/** Options as produced by commander (see src/program.ts). Unset flags are undefined. */
+export interface RawCliOptions {
+  out?: string;
+  include?: Section[];
+  docsFormats?: DocsFormat[];
+  sheetsFormats?: SheetsFormat[];
+  pace?: Pace;
+  headless?: boolean;
+  browserChannel?: BrowserChannel;
+  logoutAfter?: boolean;
+  ephemeralProfile?: boolean;
+  dryRun?: boolean;
+  nonInteractive?: boolean;
+  cliPath?: string;
+  allowUnverifiedCli?: boolean;
+  screenshots?: boolean;
+  verbose?: boolean;
+}
+
+function dedupe<T>(items: readonly T[]): T[] {
+  return [...new Set(items)];
+}
+
+/** Applies defaults, resolves paths against `cwd` and validates the result with zod. */
+export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): ExportConfig {
+  const include = raw.include && raw.include.length > 0 ? raw.include : DEFAULT_SECTIONS;
+  const candidate = {
+    outDir: path.resolve(cwd, raw.out ?? DEFAULT_OUT_DIR),
+    include: dedupe(include),
+    docsFormats: dedupe(raw.docsFormats ?? DEFAULT_DOCS_FORMATS),
+    sheetsFormats: dedupe(raw.sheetsFormats ?? DEFAULT_SHEETS_FORMATS),
+    pace: raw.pace ?? DEFAULT_PACE,
+    headless: raw.headless ?? false,
+    browserChannel: raw.browserChannel ?? 'chromium',
+    logoutAfter: raw.logoutAfter ?? false,
+    ephemeralProfile: raw.ephemeralProfile ?? false,
+    dryRun: raw.dryRun ?? false,
+    nonInteractive: raw.nonInteractive ?? false,
+    ...(raw.cliPath !== undefined ? { cliPath: path.resolve(cwd, raw.cliPath) } : {}),
+    allowUnverifiedCli: raw.allowUnverifiedCli ?? false,
+    screenshots: raw.screenshots ?? true,
+    verbose: raw.verbose ?? false,
+  };
+  const parsed = ExportConfigSchema.safeParse(candidate);
+  if (!parsed.success) {
+    throw new ConfigError(`invalid configuration: ${z.prettifyError(parsed.error)}`);
+  }
+  return parsed.data;
+}

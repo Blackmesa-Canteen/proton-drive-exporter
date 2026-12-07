@@ -1,0 +1,5 @@
+[
+{"uid":"fakeVolume0001==~fakeLink0003==","parentUid":"fakeVolume0001==~fakeRoot0001==","name":{"ok":true,"value":"Meeting notes"},"type":"file","mediaType":"application/vnd.proton.doc","ownedBy":{"email":"owner@example.com"},"directRole":"admin"},
+{"uid":"fakeVolume0001==~fakeLink0004==","parentUid":"fakeVolume0001==~fakeRoot0001==","name":{"ok":true,"value":"Budget 2026"},"type":"file","mediaType":"application/vnd.proton.sheet","ownedBy":{"email":"owner@example.com"},"directRole":"admin"},
+{"uid":"fakeVolume0001==~fakeLink0007==","parentUid":"fakeVolume0001==~fakeRoot0001==","name":{"ok":false,"error":{"name":"","error":"Failed to decrypt"}},"type":"folder","ownedBy":{}}
+]

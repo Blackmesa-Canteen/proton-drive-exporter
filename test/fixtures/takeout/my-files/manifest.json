@@ -1,0 +1,42 @@
+{
+  "items": [
+    {
+      "path": "Taxes/2025/return.pdf",
+      "uid": "fakeVolume0001==~fakeLink0001==",
+      "size": 482113
+    },
+    {
+      "path": "Photos of whiteboard.png",
+      "uid": "fakeVolume0001==~fakeLink0002==",
+      "size": 1203344
+    }
+  ],
+  "skippedItems": [
+    {
+      "path": "Notes/Meeting notes",
+      "uid": "fakeVolume0001==~fakeLink0003==",
+      "originalName": "Meeting notes",
+      "reason": "Docs or Sheets are not supported in takeout."
+    },
+    {
+      "path": "Budget 2026",
+      "uid": "fakeVolume0001==~fakeLink0004==",
+      "originalName": "Budget 2026",
+      "reason": "Docs or Sheets are not supported in takeout."
+    },
+    {
+      "path": "Archive/broken name",
+      "uid": "fakeVolume0001==~fakeLink0005==",
+      "originalName": "broken name",
+      "error": { "message": "Failed to decrypt node name" },
+      "reason": "Node name could not be decrypted."
+    }
+  ],
+  "errors": [
+    {
+      "path": "Videos/large.mp4",
+      "uid": "fakeVolume0001==~fakeLink0006==",
+      "error": "Block verification failed"
+    }
+  ]
+}
