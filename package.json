@@ -26,6 +26,7 @@
   },
   "files": [
     "dist",
+    "cli-checksums.json",
     "README.md",
     "LICENSE"
   ],

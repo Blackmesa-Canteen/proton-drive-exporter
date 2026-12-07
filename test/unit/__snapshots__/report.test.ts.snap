@@ -1,0 +1,110 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`exporter manifest > matches the snapshot 1`] = `
+{
+  "cli": {
+    "checksumVerified": true,
+    "cliVersion": "0.9.0",
+    "path": "/home/user/.local/bin/proton-drive",
+    "pinnedTarget": "linux-x64",
+    "pinnedVersion": "0.9.0",
+    "sdkVersion": "0.25.0",
+    "versionOutput": {
+      "cliVersion": "0.9.0",
+      "sdkVersion": "0.25.0",
+    },
+  },
+  "createdAt": "2026-12-08T10:00:00.000Z",
+  "exporterManifestVersion": 1,
+  "phase1": {
+    "cliVersion": "0.9.0",
+    "finishedAt": "2026-12-08T09:42:17.512Z",
+    "included": [
+      "my-files",
+      "devices",
+      "photos",
+    ],
+    "missingSectionManifests": [],
+    "sdkVersion": "0.25.0",
+    "sections": [
+      {
+        "docsAndSheets": 2,
+        "errors": 1,
+        "items": 2,
+        "manifest": "my-files/manifest.json",
+        "otherSkipped": 1,
+        "section": "my-files",
+        "skippedItems": 3,
+      },
+      {
+        "docsAndSheets": 1,
+        "errors": 0,
+        "items": 1,
+        "manifest": "devices/manifest.json",
+        "otherSkipped": 0,
+        "section": "devices",
+        "skippedItems": 1,
+      },
+      {
+        "docsAndSheets": 0,
+        "errors": 0,
+        "items": 1,
+        "manifest": "photos/manifest.json",
+        "otherSkipped": 0,
+        "section": "photos",
+        "skippedItems": 0,
+      },
+    ],
+    "startedAt": "2026-12-08T09:00:00.000Z",
+    "status": "completed-with-errors",
+    "takeoutExitCode": 0,
+    "totals": {
+      "docsAndSheets": 3,
+      "errors": 1,
+      "items": 4,
+      "otherSkipped": 1,
+    },
+  },
+  "phase2": {
+    "docs": 2,
+    "invalidUids": 0,
+    "queue": [
+      {
+        "kind": "doc",
+        "linkId": "fakeLink0003==",
+        "originalName": "Meeting notes",
+        "relativePath": "Notes/Meeting notes",
+        "sectionPath": "my-files",
+        "uid": "fakeVolume0001==~fakeLink0003==",
+        "volumeId": "fakeVolume0001==",
+      },
+      {
+        "kind": "sheet",
+        "linkId": "fakeLink0004==",
+        "originalName": "Budget 2026",
+        "relativePath": "Budget 2026",
+        "sectionPath": "my-files",
+        "uid": "fakeVolume0001==~fakeLink0004==",
+        "volumeId": "fakeVolume0001==",
+      },
+      {
+        "kind": "doc",
+        "linkId": "fakeLink0101==",
+        "originalName": "Roadmap",
+        "relativePath": "Laptop/Projects/Roadmap",
+        "sectionPath": "devices",
+        "uid": "fakeVolume0002==~fakeLink0101==",
+        "volumeId": "fakeVolume0002==",
+      },
+    ],
+    "queued": 3,
+    "sheets": 1,
+    "status": "not-implemented",
+    "unknownKind": 0,
+  },
+  "tool": {
+    "name": "proton-drive-exporter",
+    "version": "0.0.0-test",
+  },
+}
+`;
