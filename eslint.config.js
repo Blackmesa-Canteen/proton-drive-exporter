@@ -19,19 +19,18 @@ export default tseslint.config(
       },
     },
     rules: {
-      // Spawning a shell is never allowed; child processes go through src/protonCli/spawn.ts.
+      // Child processes go through src/protonCli/spawn.ts only (allowlist, no shell).
       'no-restricted-imports': [
         'error',
         {
           paths: [
             {
               name: 'node:child_process',
-              importNames: ['exec', 'execSync'],
-              message: 'Use runProtonCli() (no shell). exec/execSync spawn a shell.',
+              message: 'Use runProtonCli() from src/protonCli/spawn.ts (allowlist, no shell).',
             },
             {
               name: 'child_process',
-              message: 'Import from node:child_process, and only via src/protonCli/spawn.ts.',
+              message: 'Use runProtonCli() from src/protonCli/spawn.ts (allowlist, no shell).',
             },
           ],
         },
@@ -40,6 +39,28 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
+    },
+  },
+  {
+    // The one place allowed to import node:child_process, and still never a shell.
+    files: ['src/protonCli/spawn.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'node:child_process',
+              importNames: ['exec', 'execSync', 'execFile', 'execFileSync', 'fork'],
+              message: 'Only spawn() with shell: false is allowed here.',
+            },
+            {
+              name: 'child_process',
+              message: 'Import from node:child_process.',
+            },
+          ],
+        },
       ],
     },
   },
