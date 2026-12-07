@@ -1,0 +1,131 @@
+// Mock of the Proton Docs host UI for the phase 2 e2e tests.
+//
+// Query parameters (besides the real type, mode, volumeId, linkId):
+//   kind=sheet         the node is a Sheet (Download offers xlsx/csv/tsv); default doc. The menu
+//                      follows the real node kind, not `type` (an assumption about the real app).
+//   title=<name>       document title; downloads are named "<title>.<ext>" like the real app.
+//   dialog=trashed     the uncloseable "<title> is in trash" modal; dialog=upsell: another modal.
+//   redirect=login     handled by the test server (302 to /account.proton.me/login).
+//   external=<url>     the page requests <url> (must be blocked by the origin allowlist).
+//   nodownload=1       format entries do nothing (download never starts).
+//   noodt=1            Docs menu without download-odt (feature flag off).
+//   delay=<ms>         time before the header appears (default 300).
+// Every trusted click and key press is reported to the test server at /__event.
+(() => {
+  const params = new URLSearchParams(location.search);
+  const kind = params.get('kind') === 'sheet' ? 'sheet' : 'doc';
+  const title =
+    params.get('title') || (kind === 'sheet' ? 'Untitled spreadsheet' : 'Untitled document');
+  const delay = Number(params.get('delay') || 300);
+  const formats =
+    kind === 'sheet'
+      ? ['xlsx', 'csv', 'tsv']
+      : ['docx', ...(params.get('noodt') ? [] : ['odt']), 'html', 'txt', 'md', 'pdf'];
+
+  const report = (event) => {
+    void fetch('/__event', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...event,
+        linkId: params.get('linkId'),
+        editorType: params.get('type'),
+      }),
+    });
+  };
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (!event.isTrusted) return;
+      const target = event.target instanceof Element ? event.target.closest('[data-testid]') : null;
+      report({ type: 'click', testId: target ? target.getAttribute('data-testid') : null });
+    },
+    true,
+  );
+  document.addEventListener('keydown', (event) => report({ type: 'key', key: event.key }), true);
+
+  const external = params.get('external');
+  if (external) {
+    fetch(external, { mode: 'no-cors' }).catch(() => undefined);
+    const img = new Image();
+    img.src = external + (external.includes('?') ? '&' : '?') + 'img=1';
+  }
+
+  const button = document.getElementById('title-button');
+  const menu = document.getElementById('menu');
+  const submenu = document.getElementById('submenu');
+  const modal = document.getElementById('modal');
+
+  const content = (format) => {
+    if (format === 'docx' || format === 'xlsx' || format === 'odt') {
+      return new Uint8Array([
+        0x50,
+        0x4b,
+        0x03,
+        0x04,
+        ...new TextEncoder().encode(`mock ${format} of ${title}`),
+      ]);
+    }
+    if (format === 'md') return `# ${title}\n\nMock content.\n`;
+    if (format === 'csv') return 'a,b\n1,2\n';
+    if (format === 'tsv') return 'a\tb\n1\t2\n';
+    if (format === 'html') return `<h1>${title}</h1>`;
+    return `${title}\n\nMock content.\n`;
+  };
+
+  const download = (format) => {
+    if (format === 'pdf') {
+      modal.textContent = 'Print dialog (the exporter must never get here)';
+      modal.hidden = false;
+      return;
+    }
+    if (params.get('nodownload')) return;
+    const blob = new Blob([content(format)], { type: 'application/octet-stream' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `${title}.${format}`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    // Like a menu after a choice: it closes.
+    menu.hidden = true;
+    submenu.hidden = true;
+  };
+
+  button.addEventListener('click', () => {
+    menu.hidden = !menu.hidden;
+    submenu.hidden = true;
+  });
+  document.getElementById('download-entry').addEventListener('click', () => {
+    submenu.replaceChildren(
+      ...formats.map((format) => {
+        const entry = document.createElement('button');
+        entry.type = 'button';
+        entry.dataset.testid = `download-${format}`;
+        entry.textContent = format.toUpperCase();
+        entry.addEventListener('click', () => download(format));
+        return entry;
+      }),
+    );
+    submenu.hidden = false;
+  });
+
+  setTimeout(() => {
+    document.getElementById('title').textContent = title;
+    button.hidden = false;
+    const dialog = params.get('dialog');
+    if (dialog === 'trashed') {
+      modal.innerHTML = '';
+      const text = document.createElement('p');
+      text.textContent = `"${title}" is in trash`;
+      const restore = document.createElement('button');
+      restore.textContent = 'Take out of trash';
+      const drive = document.createElement('button');
+      drive.textContent = 'Go to Drive';
+      modal.append(text, restore, drive);
+      modal.hidden = false;
+    } else if (dialog === 'upsell') {
+      modal.textContent = 'Try the new Proton feature!';
+      modal.hidden = false;
+    }
+  }, delay);
+})();

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Proton Docs (mock)</title>
+    <style>
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        font-family: sans-serif;
+        margin: 0;
+      }
+      header {
+        display: flex;
+        gap: 1rem;
+        align-items: center;
+        padding: 0.5rem 1rem;
+        border-bottom: 1px solid #ccc;
+      }
+      .dropdown {
+        position: absolute;
+        top: 3rem;
+        left: 1rem;
+        background: #fff;
+        border: 1px solid #999;
+        padding: 0.25rem;
+        display: flex;
+        flex-direction: column;
+      }
+      .dropdown button,
+      .submenu button {
+        text-align: left;
+      }
+      .submenu {
+        display: flex;
+        flex-direction: column;
+        margin-left: 1rem;
+      }
+      .modal {
+        position: fixed;
+        inset: 20% 25%;
+        background: #fff;
+        border: 2px solid #333;
+        padding: 1rem;
+      }
+      iframe {
+        width: 100%;
+        height: 70vh;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      Mock of the Proton Docs host UI (WebClients applications/docs DocumentTitleDropdown.tsx).
+      Same data-testids as the real app; behaviour is chosen with query parameters, see mock.js.
+    -->
+    <header>
+      <button type="button" data-testid="document-name-dropdown" id="title-button" hidden>
+        <span id="title"></span> &#9662;
+      </button>
+      <span>Mock editor</span>
+    </header>
+    <div id="menu" class="dropdown" role="dialog" hidden>
+      <button type="button" data-testid="dropdown-rename">Rename</button>
+      <button type="button" data-testid="dropdown-download" id="download-entry">Download</button>
+      <div id="submenu" class="submenu" hidden></div>
+      <button type="button" data-testid="dropdown-move-to-trash">Move to trash</button>
+    </div>
+    <main><iframe id="editor" title="Document editor" src="/editor.html"></iframe></main>
+    <div id="modal" class="modal" role="dialog" hidden></div>
+    <script src="/mock.js"></script>
+  </body>
+</html>

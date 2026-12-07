@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Editor frame (mock)</title>
+  </head>
+  <body>
+    <div id="content" contenteditable="true">
+      Mock document content. The exporter must never type here.
+    </div>
+    <script>
+      document.addEventListener('keydown', () => {
+        void fetch('/__event', {
+          method: 'POST',
+          body: JSON.stringify({ type: 'key', where: 'editor' }),
+        });
+      });
+      document.getElementById('content').addEventListener('input', () => {
+        void fetch('/__event', {
+          method: 'POST',
+          body: JSON.stringify({ type: 'input', where: 'editor' }),
+        });
+      });
+    </script>
+  </body>
+</html>
