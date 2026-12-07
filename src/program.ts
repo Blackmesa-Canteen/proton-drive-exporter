@@ -72,12 +72,20 @@ export function createProgram(onRun: RunHandler = runExport): Command {
         BROWSER_CHANNELS,
       ),
     )
-    .option('--logout-after', 'run `proton-drive auth logout` and delete the browser profile')
+    .option(
+      '--logout-after',
+      'at the end, run `proton-drive auth logout` and delete the browser profile',
+    )
     .option('--ephemeral-profile', 'use a temporary browser profile (log in every run)')
     .option(
       '--dry-run',
       'list files, Docs and Sheets without downloading anything or opening a browser',
     )
+    .option(
+      '--only-docs',
+      'skip phase 1; export the Docs and Sheets queued in <out>/exporter-manifest.json',
+    )
+    .option('--skip-docs', 'phase 1 only: do not export Docs and Sheets (no browser)')
     .option('--non-interactive', 'never prompt; every answer must come from flags')
     .option('--cli-path <path>', 'path to the official proton-drive binary (default: PATH)')
     .option('--allow-unverified-cli', 'run a proton-drive binary whose checksum is not pinned')

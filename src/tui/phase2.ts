@@ -1,0 +1,30 @@
+import type { DocumentExportResult } from '../docsExport/exporter.js';
+
+/**
+ * One spinner line per document for phase 2. Never includes names, IDs or paths: the spinner is
+ * visible on screen and in terminal logs. Pure.
+ */
+export function formatDocumentProgress(
+  index: number,
+  total: number,
+  result: Readonly<DocumentExportResult> | null,
+): string {
+  const prefix = `Document ${index + 1}/${total}`;
+  if (result === null) return `${prefix}: opening in the editor`;
+  const exported = result.outcomes.filter((o) => o.status === 'exported').length;
+  const failed = result.outcomes.filter((o) => o.status === 'failed').length;
+  const skipped = result.outcomes.filter((o) => o.status === 'skipped');
+  if (failed > 0) return `${prefix}: failed (${failed} format${failed === 1 ? '' : 's'})`;
+  if (exported > 0) return `${prefix}: exported ${exported} file${exported === 1 ? '' : 's'}`;
+  const reason = skipped[0]?.status === 'skipped' ? skipped[0].reason : 'nothing to do';
+  return `${prefix}: skipped (${reason})`;
+}
+
+/** Shown before phase 2 asks the user to log in (interactive, headed only). */
+export const LOGIN_PROMPT = 'Log in in the browser window, then press Enter';
+
+/** Why phase 2 cannot continue without a person at a visible browser window. */
+export const LOGIN_NEEDS_HEADED_MESSAGE =
+  'The browser is not logged in to Proton. Run this tool once in a terminal without --headless ' +
+  'and without --non-interactive, log in in the browser window when asked, then run again. ' +
+  'The login is kept in the browser profile; this tool never handles your password.';

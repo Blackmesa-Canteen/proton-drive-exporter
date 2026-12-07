@@ -98,8 +98,9 @@ exports[`exporter manifest > matches the snapshot 1`] = `
       },
     ],
     "queued": 3,
+    "report": null,
     "sheets": 1,
-    "status": "not-implemented",
+    "status": "pending",
     "unknownKind": 0,
   },
   "tool": {

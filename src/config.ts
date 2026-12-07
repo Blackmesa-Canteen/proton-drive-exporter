@@ -60,6 +60,10 @@ export const ExportConfigSchema = z.strictObject({
   logoutAfter: z.boolean(),
   ephemeralProfile: z.boolean(),
   dryRun: z.boolean(),
+  /** Skip phase 1; read the phase 2 queue from an existing exporter-manifest.json. */
+  onlyDocs: z.boolean(),
+  /** Phase 1 only; do not open a browser. */
+  skipDocs: z.boolean(),
   nonInteractive: z.boolean(),
   cliPath: z.string().min(1).optional(),
   allowUnverifiedCli: z.boolean(),
@@ -152,6 +156,8 @@ export interface RawCliOptions {
   logoutAfter?: boolean;
   ephemeralProfile?: boolean;
   dryRun?: boolean;
+  onlyDocs?: boolean;
+  skipDocs?: boolean;
   nonInteractive?: boolean;
   cliPath?: string;
   allowUnverifiedCli?: boolean;
@@ -177,12 +183,22 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     logoutAfter: raw.logoutAfter ?? false,
     ephemeralProfile: raw.ephemeralProfile ?? false,
     dryRun: raw.dryRun ?? false,
+    onlyDocs: raw.onlyDocs ?? false,
+    skipDocs: raw.skipDocs ?? false,
     nonInteractive: raw.nonInteractive ?? false,
     ...(raw.cliPath !== undefined ? { cliPath: path.resolve(cwd, raw.cliPath) } : {}),
     allowUnverifiedCli: raw.allowUnverifiedCli ?? false,
     screenshots: raw.screenshots ?? true,
     verbose: raw.verbose ?? false,
   };
+  if (candidate.onlyDocs && candidate.skipDocs) {
+    throw new ConfigError('--only-docs and --skip-docs cannot be combined');
+  }
+  if (candidate.onlyDocs && candidate.dryRun) {
+    throw new ConfigError(
+      '--only-docs and --dry-run cannot be combined (the dry run never opens a browser)',
+    );
+  }
   const parsed = ExportConfigSchema.safeParse(candidate);
   if (!parsed.success) {
     throw new ConfigError(`invalid configuration: ${z.prettifyError(parsed.error)}`);

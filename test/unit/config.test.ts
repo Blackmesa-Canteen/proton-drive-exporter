@@ -77,6 +77,8 @@ describe('resolveConfig', () => {
       logoutAfter: false,
       ephemeralProfile: false,
       dryRun: false,
+      onlyDocs: false,
+      skipDocs: false,
       nonInteractive: false,
       allowUnverifiedCli: false,
       screenshots: true,
@@ -136,6 +138,7 @@ describe('command line', () => {
       '--logout-after',
       '--ephemeral-profile',
       '--dry-run',
+      '--skip-docs',
       '--non-interactive',
       '--cli-path',
       '/opt/proton-drive',
@@ -154,6 +157,8 @@ describe('command line', () => {
       logoutAfter: true,
       ephemeralProfile: true,
       dryRun: true,
+      onlyDocs: false,
+      skipDocs: true,
       nonInteractive: true,
       cliPath: '/opt/proton-drive',
       allowUnverifiedCli: true,
@@ -162,8 +167,15 @@ describe('command line', () => {
     } satisfies ExportConfig);
   });
 
+  it('maps --only-docs', async () => {
+    const config = await parseArgs(['--only-docs']);
+    expect(config).toMatchObject({ onlyDocs: true, skipDocs: false, dryRun: false });
+  });
+
   it.each([
     [['--pace', '0-2']],
+    [['--only-docs', '--skip-docs']],
+    [['--only-docs', '--dry-run']],
     [['--pace', '5-2']],
     [['--include', 'albums']],
     [['--docs-formats', 'pdf']],

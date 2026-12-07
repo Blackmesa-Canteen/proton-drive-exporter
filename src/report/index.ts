@@ -1,3 +1,3 @@
-// exporter-manifest.json writer and human summaries. Phase 2 results are added in M2/M3.
+// exporter-manifest.json writer and reader, human summaries for the dry run and both phases.
 export * from './exporterManifest.js';
 export * from './summary.js';

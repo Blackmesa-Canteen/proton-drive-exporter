@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { isInteractive } from '../../src/tui/interactive.js';
+import { formatDocumentProgress } from '../../src/tui/phase2.js';
 import { PLACEHOLDER_PREFLIGHT, formatPreflight } from '../../src/tui/preflight.js';
 import {
   ASCII_SYMBOLS,
@@ -110,5 +111,33 @@ describe('preflight panel (M1 fields)', () => {
       ASCII_SYMBOLS,
     );
     expect(lines[1]).toBe('Checksum        [x] MISMATCH or unknown version');
+  });
+});
+
+describe('phase 2 progress', () => {
+  const base = { uid: 'v~secret', kind: 'doc' as const, editorUrl: null };
+  it('shows the position and the outcome, never the document', () => {
+    expect(formatDocumentProgress(0, 12, null)).toBe('Document 1/12: opening in the editor');
+    expect(
+      formatDocumentProgress(1, 12, {
+        ...base,
+        outcomes: [
+          { status: 'exported', format: 'docx', file: '/out/Secret.docx', bytes: 1, sha256: 'a' },
+          { status: 'exported', format: 'md', file: '/out/Secret.md', bytes: 1, sha256: 'b' },
+        ],
+      }),
+    ).toBe('Document 2/12: exported 2 files');
+    expect(
+      formatDocumentProgress(2, 12, {
+        ...base,
+        outcomes: [{ status: 'skipped', format: null, reason: 'trashed' }],
+      }),
+    ).toBe('Document 3/12: skipped (trashed)');
+    expect(
+      formatDocumentProgress(3, 12, {
+        ...base,
+        outcomes: [{ status: 'failed', format: 'docx', error: 'x', retryable: true }],
+      }),
+    ).toBe('Document 4/12: failed (1 format)');
   });
 });
