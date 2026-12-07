@@ -3,7 +3,7 @@ import { log, note } from '@clack/prompts';
 import { getSymbols, type Symbols } from './symbols.js';
 
 /**
- * Result of the preflight checks (implemented in M1, src/preflight/). `null` means "not checked".
+ * Result of the preflight checks (src/preflight/runPreflight). `null` means "not checked".
  */
 export interface PreflightResult {
   cliPath: string | null;
@@ -11,9 +11,13 @@ export interface PreflightResult {
   cliVersion: string | null;
   sdkVersion: string | null;
   loggedIn: boolean | null;
+  /** The checksum is unknown but `--allow-unverified-cli` was passed. */
+  unverifiedAllowed?: boolean;
+  /** Non-blocking findings, shown under the panel. */
+  warnings?: readonly string[];
 }
 
-/** Placeholder shown by the M0 scaffold: nothing has been checked yet. */
+/** Initial state: nothing has been checked yet. */
 export const PLACEHOLDER_PREFLIGHT: Readonly<PreflightResult> = {
   cliPath: null,
   checksumVerified: null,
@@ -36,9 +40,13 @@ export function formatPreflight(
 ): string[] {
   const cli =
     result.cliPath === null ? `${symbols.pending} not located` : `${symbols.ok} ${result.cliPath}`;
+  const checksum =
+    result.checksumVerified === false && result.unverifiedAllowed === true
+      ? `${symbols.warn} not pinned (allowed by --allow-unverified-cli)`
+      : status(result.checksumVerified, symbols, 'SHA-512 verified', 'MISMATCH or unknown version');
   const lines = [
     `Official CLI    ${cli}`,
-    `Checksum        ${status(result.checksumVerified, symbols, 'SHA-512 verified', 'MISMATCH or unknown version')}`,
+    `Checksum        ${checksum}`,
     `CLI version     ${result.cliVersion ?? `${symbols.pending} unknown`}`,
     `SDK version     ${result.sdkVersion ?? `${symbols.pending} unknown`}`,
     `Logged in       ${status(result.loggedIn, symbols, 'yes', 'no')}`,
@@ -46,12 +54,14 @@ export function formatPreflight(
   if (result.loggedIn === false) {
     lines.push('', `Log in outside this tool with: ${LOGIN_COMMAND}`);
   }
+  if (result.warnings !== undefined && result.warnings.length > 0) {
+    lines.push('', ...result.warnings.map((warning) => `${symbols.warn} ${warning}`));
+  }
   return lines;
 }
 
-export function renderPreflight(result: Readonly<PreflightResult>, placeholder = false): void {
-  const title = placeholder ? 'Preflight (placeholder: checks arrive in M1)' : 'Preflight';
-  note(formatPreflight(result, getSymbols()).join('\n'), title);
+export function renderPreflight(result: Readonly<PreflightResult>): void {
+  note(formatPreflight(result, getSymbols()).join('\n'), 'Preflight');
   if (result.checksumVerified === false) {
     log.warn('The proton-drive binary did not match a pinned checksum.');
   }

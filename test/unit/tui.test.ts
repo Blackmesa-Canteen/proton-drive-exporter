@@ -78,3 +78,37 @@ describe('preflight panel', () => {
     ]);
   });
 });
+
+describe('preflight panel (M1 fields)', () => {
+  it('shows an allowed unverified binary and warnings', () => {
+    const lines = formatPreflight(
+      {
+        cliPath: '/home/user/.local/bin/proton-drive',
+        checksumVerified: false,
+        unverifiedAllowed: true,
+        cliVersion: '0.9.1',
+        sdkVersion: null,
+        loggedIn: true,
+        warnings: ['Could not read the SDK version.'],
+      },
+      ASCII_SYMBOLS,
+    );
+    expect(lines).toEqual([
+      'Official CLI    [ok] /home/user/.local/bin/proton-drive',
+      'Checksum        [!] not pinned (allowed by --allow-unverified-cli)',
+      'CLI version     0.9.1',
+      'SDK version     [ ] unknown',
+      'Logged in       [ok] yes',
+      '',
+      '[!] Could not read the SDK version.',
+    ]);
+  });
+
+  it('still shows a mismatch as a failure when not allowed', () => {
+    const lines = formatPreflight(
+      { ...PLACEHOLDER_PREFLIGHT, cliPath: '/x', checksumVerified: false },
+      ASCII_SYMBOLS,
+    );
+    expect(lines[1]).toBe('Checksum        [x] MISMATCH or unknown version');
+  });
+});
