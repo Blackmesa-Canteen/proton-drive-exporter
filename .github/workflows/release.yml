@@ -4,7 +4,8 @@ name: Release
 #
 # What it does: test + build, generate a CycloneDX SBOM, pack the npm tarball and
 # record its SHA-256, create a GitHub release with the SBOM and checksums attached,
-# then publish to npm with provenance.
+# then publish that exact tarball to npm with provenance (`npm publish <tarball>`, not a
+# repack by `pnpm publish`), so the published artefact matches SHA256SUMS.txt.
 #
 # Prerequisite: the repository secret NPM_TOKEN (an npm automation/granular token with
 # publish rights) MUST exist, otherwise the publish step fails (continue-on-error is
@@ -71,10 +72,21 @@ jobs:
       - name: Build
         run: pnpm build
 
-      # Pinned version so a compromised "latest" cannot alter release artefacts.
-      # `--omit dev` limits the SBOM to runtime dependencies.
+      # Why anchore/sbom-action (Syft) and not @cyclonedx/cyclonedx-npm: cyclonedx-npm builds
+      # the dependency tree from `npm ls`, and its `--package-lock-only` mode needs an npm
+      # lockfile. This project uses pnpm (pnpm-lock.yaml, symlinked node_modules), so both are
+      # npm-specific. Syft reads pnpm-lock.yaml natively, and scanning the checked-out directory
+      # after `pnpm install` also sees the installed packages. The action is pinned by SHA.
+      # Upload to the workflow and to the release is turned off here: the file is checksummed
+      # and attached by the steps below, so SHA256SUMS.txt covers it.
       - name: Generate CycloneDX SBOM
-        run: pnpm dlx @cyclonedx/cyclonedx-npm@7.0.1 --omit dev --output-format JSON --output-file sbom.cdx.json
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Pack tarball and compute checksums
         run: |
@@ -95,8 +107,21 @@ jobs:
             release-assets/sbom.cdx.json
             release-assets/SHA256SUMS.txt
 
+      # Publishes the tarball packed above (the one in SHA256SUMS.txt and the GitHub release),
+      # not a fresh pack. npm ships with the Node.js from setup-node; the registry and the
+      # NODE_AUTH_TOKEN auth line come from `registry-url` there. The glob is resolved to
+      # exactly one file first so a stray second tarball cannot be published by accident.
       - name: Publish to npm with provenance
         continue-on-error: false
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm publish --provenance --access public --no-git-checks
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tarballs=(./release-assets/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "Expected exactly one tarball in release-assets, found ${#tarballs[@]}" >&2
+            exit 1
+          fi
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+          npm publish "${tarballs[0]}" --provenance --access public

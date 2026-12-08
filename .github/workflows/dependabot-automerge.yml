@@ -32,6 +32,9 @@ jobs:
       contents: write # enable auto-merge
       pull-requests: write # approve the PR
     steps:
+      # `package-ecosystem` is taken from the Dependabot branch name (`dependabot/<ecosystem>/...`),
+      # which uses an underscore: `github_actions` (the `github-actions` hyphen is only the
+      # spelling in dependabot.yml). Do not add the hyphenated form back.
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
@@ -44,8 +47,7 @@ jobs:
             (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
              steps.metadata.outputs.update-type == 'version-update:semver-minor') &&
             (steps.metadata.outputs.dependency-type == 'direct:development' ||
-             steps.metadata.outputs.package-ecosystem == 'github_actions' ||
-             steps.metadata.outputs.package-ecosystem == 'github-actions')
+             steps.metadata.outputs.package-ecosystem == 'github_actions')
           }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
