@@ -62,14 +62,34 @@ function config(extra: Record<string, unknown> = {}) {
   );
 }
 
-/** Fake official CLI: answers the allowlisted commands from fixtures. */
-function fakeCli(): RunProtonCli & { calls: string[] } {
+/** Fake official CLI: answers the allowlisted commands from fixtures (plus `extra` listings). */
+function fakeCli(
+  extra: Record<string, unknown[]> = {},
+  handlers: {
+    download?: (argv: readonly string[]) => Promise<{ code: number; stdout: string }>;
+    info?: (target: string) => unknown;
+  } = {},
+): RunProtonCli & { calls: string[]; argvs: string[][] } {
   const calls: string[] = [];
-  const tree = JSON.parse(
-    readFileSync(path.join(FIXTURES, 'dry-run', 'tree.json'), 'utf8'),
-  ) as Record<string, unknown[]>;
+  const argvs: string[][] = [];
+  const tree = {
+    ...(JSON.parse(readFileSync(path.join(FIXTURES, 'dry-run', 'tree.json'), 'utf8')) as Record<
+      string,
+      unknown[]
+    >),
+    ...extra,
+  };
+  /** `filesystem info <path>`: the node at that path in the tree (real output shape). */
+  const nodeAt = (target: string): unknown => {
+    const parent = path.posix.dirname(target);
+    const name = path.posix.basename(target);
+    return (tree[parent] ?? []).find(
+      (node) => (node as { name?: { value?: string } }).name?.value === name,
+    );
+  };
   const run: RunProtonCli = async (_binary, argv, opts) => {
     calls.push(argv.slice(0, 3).join(' '));
+    argvs.push([...argv]);
     const ok = (out: string) => ({ code: 0, signal: null, stdout: out });
     const [group, command, target] = argv;
     if (group === 'version') return ok('{"cliVersion":"0.9.0","sdkVersion":"0.25.0"}');
@@ -80,8 +100,15 @@ function fakeCli(): RunProtonCli & { calls: string[] } {
       const children = tree[target] ?? [];
       return ok(`[\n${children.map((c) => JSON.stringify(c)).join(',\n')}\n]\n`);
     }
-    if (group === 'filesystem' && command === 'info') {
-      return ok('{"mediaType":"application/vnd.proton.doc"}');
+    if (group === 'filesystem' && command === 'info' && target !== undefined) {
+      const node = handlers.info !== undefined ? handlers.info(target) : nodeAt(target);
+      return node === undefined
+        ? { code: 1, signal: null, stdout: '' }
+        : ok(JSON.stringify(node, null, 2));
+    }
+    if (group === 'filesystem' && command === 'download' && handlers.download !== undefined) {
+      const result = await handlers.download(argv);
+      return { ...result, signal: null };
     }
     if (group === 'auth' && command === 'logout') return ok('');
     if (group === 'takeout' && command === 'run' && target !== undefined) {
@@ -91,7 +118,7 @@ function fakeCli(): RunProtonCli & { calls: string[] } {
     }
     throw new Error(`unexpected command ${argv.join(' ')}`);
   };
-  return Object.assign(run, { calls });
+  return Object.assign(run, { calls, argvs });
 }
 
 function report(extra: Partial<Phase2Report> = {}): Phase2Report {
@@ -161,11 +188,20 @@ describe('runExport (non-interactive, fake CLI)', () => {
     const manifest = JSON.parse(
       await readFile(path.join(tmp, 'out', 'exporter-manifest.json'), 'utf8'),
     ) as ExporterManifest;
-    expect(manifest.phase2).toMatchObject({ queued: 3, docs: 3, status: 'pending', report: null });
+    expect(manifest.phase2).toMatchObject({
+      queued: 3,
+      docs: 2,
+      sheets: 1,
+      unknownKind: 0,
+      status: 'pending',
+      report: null,
+    });
+    expect(manifest.trash).toMatchObject({ items: 0 });
     expect(JSON.parse(stdout.join(''))).toEqual(manifest);
     const text = stderr.join('');
     expect(text).toContain('Downloading...');
-    expect(text).toContain('trash: not implemented yet');
+    expect(text).toContain('Trash inventory:');
+    expect(text).toContain('The trash is empty.');
     expect(text).toContain('--skip-docs: Docs and Sheets not exported; use --only-docs later.');
     expect(text).toContain('3 Docs/Sheets queued for export through the web editor.');
     // The fixture contains one takeout error.
@@ -205,7 +241,7 @@ describe('runExport (non-interactive, fake CLI)', () => {
       'fakeVolume0002==~fakeLink0101==',
     ]);
     const manifest = await readManifest();
-    expect(manifest.phase1.status).toBe('completed-with-errors');
+    expect(manifest.phase1?.status).toBe('completed-with-errors');
     expect(manifest.phase2.status).toBe('completed');
     expect(manifest.phase2.report?.exported).toEqual([exported]);
     expect(manifest.phase2.queue).toHaveLength(3);
@@ -334,5 +370,232 @@ describe('runExport (non-interactive, fake CLI)', () => {
     });
     expect(run.calls).toEqual(['auth logout']);
     expect(stderr.join('')).toContain('No browser profile to remove');
+  });
+
+  it('dry run: pace note, throttled progress (first and last line), --max-depth', async () => {
+    const run = fakeCli();
+    await runExport(config({ dryRun: true, maxDepth: 0 }), {
+      run,
+      sleep: () => Promise.resolve(),
+      clock: () => 1_000,
+    });
+    const text = stderr.join('');
+    expect(text).toContain('The dry run lists one folder per proton-drive call');
+    const lines = text.split('\n').filter((line) => line.startsWith('Listing your Drive:'));
+    // A frozen clock: the first line, then only the final one (at most every 5 s).
+    expect(lines).toEqual([
+      'Listing your Drive: 1 folder listed, 1 Docs/Sheets found, 0 s elapsed',
+      'Listing your Drive: 3 folders listed, 1 Docs/Sheets found, 0 s elapsed',
+    ]);
+    const written = JSON.parse(await readFile(path.join(tmp, 'out', 'dry-run.json'), 'utf8')) as {
+      maxDepth: number;
+    };
+    expect(written.maxDepth).toBe(0);
+  });
+
+  it('--only-docs from dry-run.json with --limit 1: one document, a new manifest without phase 1', async () => {
+    await runExport(config({ dryRun: true }), { run: fakeCli(), sleep: () => Promise.resolve() });
+    stdout.length = 0;
+    stderr.length = 0;
+    const run = fakeCli();
+    const docs = stubDocs(
+      report({
+        total: 1,
+        exported: [
+          {
+            uid: 'fakeVolume0001==~fakeLink0004==',
+            kind: 'sheet',
+            format: 'xlsx',
+            file: 'my-files/Budget 2026.xlsx',
+            bytes: 1,
+            sha256: 'a'.repeat(64),
+          },
+        ],
+      }),
+    );
+    await runExport(config({ onlyDocs: true, limit: 1 }), { run, runDocsExport: docs });
+    expect(run.calls).toEqual([]);
+    expect(docs.calls[0]?.queue.map((d) => d.uid)).toEqual(['fakeVolume0001==~fakeLink0004==']);
+    const manifest = await readManifest();
+    expect(manifest.phase1).toBeNull();
+    expect(manifest.cli).toBeNull();
+    expect(manifest.phase2.queued).toBe(3);
+    expect(manifest.phase2.status).toBe('completed');
+    const text = stderr.join('');
+    expect(text).toContain('dry-run.json');
+    expect(text).toContain('Only 1 of 3 queued Docs/Sheets were selected (--limit/--uid)');
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('--uid restricts the queue and warns about unknown uids', async () => {
+    await runExport(config({ skipDocs: true }), {
+      run: fakeCli(),
+      sleep: () => Promise.resolve(),
+    });
+    stderr.length = 0;
+    const docs = stubDocs(report({ total: 1 }));
+    await runExport(
+      config({ onlyDocs: true, uid: ['fakeVolume0002==~fakeLink0101==', 'nope~missing'] }),
+      { run: fakeCli(), runDocsExport: docs },
+    );
+    expect(docs.calls[0]?.queue.map((d) => d.uid)).toEqual(['fakeVolume0002==~fakeLink0101==']);
+    expect(stderr.join('')).toContain('1 of the --uid values are not in the queue');
+  });
+
+  it('non-interactive phase 2 prints i/N with exported, skipped and failed counters', async () => {
+    await runExport(config({ skipDocs: true }), { run: fakeCli(), sleep: () => Promise.resolve() });
+    stderr.length = 0;
+    const docs = stubDocs((deps) => {
+      deps.onProgress?.(0, 1, null);
+      deps.onNotice?.('Document 1/1: attempt 1 of 3 failed; trying again in 30 s');
+      deps.onProgress?.(0, 1, {
+        uid: 'u',
+        kind: 'doc',
+        editorUrl: null,
+        outcomes: [
+          { status: 'exported', format: 'docx', file: '/x', bytes: 1, sha256: 'a'.repeat(64) },
+        ],
+      });
+      return Promise.resolve(report({ total: 1 }));
+    });
+    await runExport(config({ onlyDocs: true, limit: 1 }), {
+      run: fakeCli(),
+      runDocsExport: docs,
+      clock: () => 0,
+    });
+    const text = stderr.join('');
+    expect(text).toContain('Phase 2: 0/1 documents (0 exported, 0 skipped, 0 failed), 0 s elapsed');
+    expect(text).toContain('Phase 2: 1/1 documents (1 exported, 0 skipped, 0 failed), 0 s elapsed');
+    // Notices are never throttled.
+    expect(text).toContain('attempt 1 of 3 failed');
+    expect(text).not.toMatch(/Meeting notes|Budget 2026|Roadmap/);
+  });
+
+  it('shared-with-me and trash only: enumerate, download by name, queue shared docs', async () => {
+    const shared = (link: string, name: string, extra: Record<string, unknown> = {}) => ({
+      uid: `sharedVolume0000000001~${link.padEnd(22, '0')}`,
+      name: { ok: true, value: name },
+      keyAuthor: { ok: true, value: 'alice@example.com' },
+      nameAuthor: { ok: true, value: 'alice@example.com' },
+      directRole: 'viewer',
+      ownedBy: { email: 'alice@example.com' },
+      type: 'folder',
+      isShared: true,
+      isSharedByUrl: false,
+      creationTime: '2026-06-16T11:27:35.000Z',
+      modificationTime: '2026-06-16T11:27:35.000Z',
+      ...extra,
+    });
+    const docNode = shared('plan', 'Plan', {
+      type: 'file',
+      mediaType: 'application/vnd.proton.doc',
+    });
+    const downloads: string[][] = [];
+    const run = fakeCli(
+      {
+        '/shared-with-me': [shared('team', 'Team')],
+        '/shared-with-me/Team': [docNode],
+        '/trash': [],
+        '/photos-trash': [],
+      },
+      {
+        download: (argv) => {
+          downloads.push([...argv]);
+          return Promise.resolve({ code: 0, stdout: '' });
+        },
+      },
+    );
+    const docs = stubDocs(report({ total: 1 }));
+    await runExport(config({ include: ['shared-with-me', 'trash'] }), {
+      run,
+      sleep: () => Promise.resolve(),
+      runDocsExport: docs,
+    });
+    expect(run.calls.some((c) => c.startsWith('takeout'))).toBe(false);
+    expect(downloads).toEqual([
+      [
+        'filesystem',
+        'download',
+        '-f',
+        'skip',
+        '-d',
+        'merge',
+        '/shared-with-me/Team',
+        path.join(tmp, 'out', 'shared-with-me', 'Team'),
+      ],
+    ]);
+    expect(docs.calls[0]?.queue).toEqual([
+      expect.objectContaining({ sectionPath: 'shared-with-me', relativePath: 'Team/Team/Plan' }),
+    ]);
+    const manifest = await readManifest();
+    expect(manifest.phase1).toBeNull();
+    expect(manifest.sharedWithMe).toMatchObject({ roots: 1, downloaded: 1, docs: 1, manual: 0 });
+    expect(manifest.trash).toMatchObject({ items: 0 });
+    const sharedManifest = JSON.parse(
+      await readFile(path.join(tmp, 'out', 'shared-with-me', 'manifest.json'), 'utf8'),
+    ) as { roots: { owner: string }[] };
+    expect(sharedManifest.roots[0]?.owner).toBe('alice@example.com');
+    const text = stderr.join('');
+    expect(text).toContain('Shared with you: 1 items (1 downloaded, 0 failed)');
+    expect(text).toContain('shows you as present to its owner');
+    expect(text).not.toContain('alice@example.com');
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('shared-with-me: a name the CLI resolves to another root is manual, exit 1', async () => {
+    const shared = (link: string) => ({
+      uid: `sharedVolume0000000001~${link.padEnd(22, '0')}`,
+      name: { ok: true, value: 'Same' },
+      keyAuthor: { ok: true, value: 'a@example.com' },
+      nameAuthor: { ok: true, value: 'a@example.com' },
+      directRole: 'viewer',
+      ownedBy: { email: 'a@example.com' },
+      type: 'folder',
+      isShared: true,
+      isSharedByUrl: false,
+      creationTime: '2026-06-16T11:27:35.000Z',
+      modificationTime: '2026-06-16T11:27:35.000Z',
+    });
+    const roots = [shared('one'), shared('two')];
+    const downloads: string[][] = [];
+    const run = fakeCli(
+      { '/shared-with-me': roots },
+      {
+        info: (target) => (target === '/shared-with-me/Same' ? roots[1] : undefined),
+        download: (argv) => {
+          downloads.push([...argv]);
+          return Promise.resolve({ code: 0, stdout: '' });
+        },
+      },
+    );
+    await runExport(config({ include: ['shared-with-me'], skipDocs: true }), {
+      run,
+      sleep: () => Promise.resolve(),
+    });
+    expect(run.calls).toContain('filesystem info /shared-with-me/Same');
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]?.at(-1)).toBe(path.join(tmp, 'out', 'shared-with-me', 'Same-1'));
+    expect(stderr.join('')).toContain('1 shared items cannot be downloaded by the official CLI');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('--verify: checks files on disk only, JSON on stdout, exit 1 on problems', async () => {
+    await runExport(config({ skipDocs: true }), { run: fakeCli(), sleep: () => Promise.resolve() });
+    stdout.length = 0;
+    stderr.length = 0;
+    process.exitCode = undefined;
+    const run = fakeCli();
+    await runExport(config({ verify: true }), { run });
+    expect(run.calls).toEqual([]);
+    const result = JSON.parse(stdout.join('')) as { phase1: { missing: number } };
+    // The fake takeout writes manifests but no files.
+    expect(result.phase1.missing).toBeGreaterThan(0);
+    expect(stderr.join('')).toContain('Verify finished with problems.');
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    await runExport(config({ verify: true, out: path.join(tmp, 'nothing-here') }), { run });
+    expect(stderr.join('')).toContain('No export found at');
+    expect(process.exitCode).toBe(1);
   });
 });

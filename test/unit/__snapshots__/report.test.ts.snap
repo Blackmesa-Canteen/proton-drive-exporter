@@ -103,9 +103,11 @@ exports[`exporter manifest > matches the snapshot 1`] = `
     "status": "pending",
     "unknownKind": 0,
   },
+  "sharedWithMe": null,
   "tool": {
     "name": "proton-drive-exporter",
     "version": "0.0.0-test",
   },
+  "trash": null,
 }
 `;

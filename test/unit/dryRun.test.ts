@@ -3,13 +3,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
 import { formatDryRunSummary } from '../../src/report/summary.js';
+import { deviceName, walkDrive } from '../../src/takeout/dryRun.js';
 import {
   createCliLister,
-  deviceName,
+  createCliUidResolver,
   nodeSize,
-  walkDrive,
+  pacedLister,
   type ListChildren,
-} from '../../src/takeout/dryRun.js';
+} from '../../src/takeout/listing.js';
 import type { RunProtonCli } from '../../src/preflight/probes.js';
 import { ASCII_SYMBOLS } from '../../src/tui/symbols.js';
 
@@ -114,6 +115,72 @@ describe('walkDrive', () => {
     expect(report.queue.map((doc) => doc.originalName)).toEqual(['Budget 2026']);
   });
 
+  it('--max-depth stops descending and counts the folders it did not list', async () => {
+    const lister = fixtureLister();
+    const report = await walkDrive(['my-files', 'devices'], lister.list, {
+      sleep: () => Promise.resolve(),
+      maxDepth: 0,
+    });
+    // Only the section root and the device root are listed.
+    expect(lister.calls).toEqual(['/my-files', '/devices', '/devices/Laptop']);
+    expect(report.maxDepth).toBe(0);
+    expect(report.sections.map((s) => [s.section, s.foldersNotListed])).toEqual([
+      ['my-files', 1],
+      ['devices', 1],
+    ]);
+    const lines = formatDryRunSummary(report, ASCII_SYMBOLS);
+    expect(lines).toContain(
+      '  [!] 1 folders below --max-depth not listed (their content is not counted)',
+    );
+
+    const deeper = fixtureLister();
+    await walkDrive(['my-files'], deeper.list, { sleep: () => Promise.resolve(), maxDepth: 1 });
+    expect(deeper.calls).toEqual(['/my-files', '/my-files/Notes']);
+  });
+
+  it('reports progress after every list call: folders listed and Docs/Sheets found', async () => {
+    const seen: unknown[] = [];
+    await walkDrive(['my-files'], fixtureLister().list, {
+      sleep: () => Promise.resolve(),
+      onProgress: (progress) => seen.push({ ...progress }),
+    });
+    expect(seen).toEqual([
+      { listCalls: 1, files: 1, docs: 0, sheets: 1 },
+      { listCalls: 2, files: 2, docs: 1, sheets: 1 },
+      { listCalls: 3, files: 2, docs: 1, sheets: 1 },
+    ]);
+  });
+
+  it('enumerates shared-with-me when selected, sequentially and by UID below the root', async () => {
+    const tree: Record<string, unknown[]> = {
+      ...TREE,
+      '/shared-with-me': SHARED_ROOTS,
+      '/shared-with-me/Team': [SHARED_DOC],
+    };
+    const calls: string[] = [];
+    const report = await walkDrive(
+      ['shared-with-me'],
+      (remotePath) => {
+        calls.push(remotePath);
+        return Promise.resolve(tree[remotePath] ?? []);
+      },
+      { sleep: () => Promise.resolve() },
+    );
+    expect(calls).toEqual(['/shared-with-me', '/shared-with-me/Team']);
+    expect(report.sections[0]).toMatchObject({
+      section: 'shared-with-me',
+      sharedRoots: 1,
+      docs: 1,
+      manualRoots: 0,
+    });
+    expect(report.queue[0]).toMatchObject({
+      sectionPath: 'shared-with-me',
+      relativePath: 'Team/Team/Plan',
+      kind: 'doc',
+    });
+    expect(report.notEnumerated).toEqual([]);
+  });
+
   it('prints counts, and paths only with --verbose', async () => {
     const report = await walkDrive(['my-files', 'devices'], fixtureLister().list, {
       sleep: () => Promise.resolve(),
@@ -126,6 +193,26 @@ describe('walkDrive', () => {
     const verbose = formatDryRunSummary(report, ASCII_SYMBOLS, true);
     expect(verbose).toContain('  - [doc] my-files/Notes/Meeting notes');
   });
+});
+
+const node = (uid: string, name: string, extra: Record<string, unknown> = {}) => ({
+  uid,
+  name: { ok: true, value: name },
+  keyAuthor: { ok: true, value: 'alice@example.com' },
+  nameAuthor: { ok: true, value: 'alice@example.com' },
+  directRole: 'viewer',
+  ownedBy: { email: 'alice@example.com' },
+  type: 'folder',
+  isShared: true,
+  isSharedByUrl: false,
+  creationTime: '2026-06-16T11:27:35.000Z',
+  modificationTime: '2026-06-16T11:27:35.000Z',
+  ...extra,
+});
+const SHARED_ROOTS = [node('aliceVolume00000000001~aliceLink0000000000001', 'Team')];
+const SHARED_DOC = node('aliceVolume00000000001~aliceLink0000000000002', 'Plan', {
+  type: 'file',
+  mediaType: 'application/vnd.proton.doc',
 });
 
 describe('helpers', () => {
@@ -152,5 +239,45 @@ describe('helpers', () => {
     await expect(list('/my-files/Secret')).rejects.toThrow(/exit code 1/);
     await expect(list('/my-files/Secret')).rejects.not.toThrow(/Secret/);
     expect(argv[0]).toEqual(['filesystem', 'list', '/my-files']);
+  });
+
+  it('paces list calls: a pause before every call but the first, and counts calls', async () => {
+    const sleep = vi.fn(() => Promise.resolve());
+    const counts: number[] = [];
+    const lister = pacedLister(() => Promise.resolve([]), {
+      sleep,
+      delayMs: 50,
+      onCall: (n) => counts.push(n),
+    });
+    await lister.list('/a');
+    await lister.list('/b');
+    await expect(
+      pacedLister(() => Promise.reject(new Error('x')), { onCall: (n) => counts.push(n) }).list(
+        '/c',
+      ),
+    ).rejects.toThrow('x');
+    expect(sleep.mock.calls).toEqual([[50]]);
+    expect(lister.calls).toBe(2);
+    expect(counts).toEqual([1, 2, 1]);
+  });
+
+  it('resolves a path to a uid with filesystem info (real-shape output), null on failure', async () => {
+    const info = readFileSync(
+      new URL('../fixtures/real/filesystem-info-my-files.json', import.meta.url),
+      'utf8',
+    );
+    const argv: string[][] = [];
+    const ok: RunProtonCli = (_binary, args) => {
+      argv.push([...args]);
+      return Promise.resolve({ code: 0, signal: null, stdout: info });
+    };
+    await expect(createCliUidResolver('/bin/pd', ok)('/my-files')).resolves.toBe(
+      'RealShapeVol0000000001~RealShapeLnk0000000001',
+    );
+    expect(argv).toEqual([['filesystem', 'info', '/my-files']]);
+    const failing: RunProtonCli = () => Promise.resolve({ code: 1, signal: null, stdout: '' });
+    await expect(createCliUidResolver('/bin/pd', failing)('/x')).resolves.toBeNull();
+    const garbage: RunProtonCli = () => Promise.resolve({ code: 0, signal: null, stdout: '{}' });
+    await expect(createCliUidResolver('/bin/pd', garbage)('/x')).resolves.toBeNull();
   });
 });

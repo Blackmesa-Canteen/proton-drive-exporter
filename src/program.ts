@@ -7,9 +7,12 @@ import {
   SECTIONS,
   SHEETS_FORMATS,
   parseDocsFormats,
+  parseLimit,
+  parseMaxDepth,
   parsePace,
   parseSections,
   parseSheetsFormats,
+  parseUid,
   resolveConfig,
   type ExportConfig,
   type RawCliOptions,
@@ -28,6 +31,10 @@ function asArgParser<T>(parse: (value: string) => T): (value: string) => T {
       throw error;
     }
   };
+}
+
+function collectUids(value: string, previous: string[] = []): string[] {
+  return [...previous, asArgParser(parseUid)(value)];
 }
 
 function collectSections(value: string, previous: Section[] = []): Section[] {
@@ -82,8 +89,28 @@ export function createProgram(onRun: RunHandler = runExport): Command {
       'list files, Docs and Sheets without downloading anything or opening a browser',
     )
     .option(
+      '--max-depth <n>',
+      'dry run: list folders only down to this depth below each root (default: unlimited)',
+      asArgParser(parseMaxDepth),
+    )
+    .option(
       '--only-docs',
-      'skip phase 1; export the Docs and Sheets queued in <out>/exporter-manifest.json',
+      'skip phase 1; export the Docs and Sheets queued in <out>/exporter-manifest.json ' +
+        '(or, if there is none, in <out>/dry-run.json)',
+    )
+    .option(
+      '--limit <n>',
+      'phase 2: export only the first n queued Docs/Sheets (for a first small test)',
+      asArgParser(parseLimit),
+    )
+    .option(
+      '--uid <uid>',
+      'phase 2: export only the queued Doc/Sheet with this uid, repeatable',
+      collectUids,
+    )
+    .option(
+      '--verify',
+      'check an existing export on disk: SHA-256 of Docs/Sheets, presence of files (no network)',
     )
     .option('--skip-docs', 'phase 1 only: do not export Docs and Sheets (no browser)')
     .option('--non-interactive', 'never prompt; every answer must come from flags')
@@ -106,7 +133,7 @@ export function createProgram(onRun: RunHandler = runExport): Command {
 }
 
 function formatValue(value: ExportConfig[keyof ExportConfig]): string {
-  if (Array.isArray(value)) return value.join(', ');
+  if (Array.isArray(value)) return value.length > 0 ? value.join(', ') : '-';
   if (typeof value === 'object') return `${value.minSeconds}-${value.maxSeconds} s`;
   return String(value);
 }

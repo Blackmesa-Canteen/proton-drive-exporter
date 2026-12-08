@@ -77,6 +77,8 @@ describe('resolveConfig', () => {
       logoutAfter: false,
       ephemeralProfile: false,
       dryRun: false,
+      verify: false,
+      uids: [],
       onlyDocs: false,
       skipDocs: false,
       nonInteractive: false,
@@ -138,6 +140,8 @@ describe('command line', () => {
       '--logout-after',
       '--ephemeral-profile',
       '--dry-run',
+      '--max-depth',
+      '2',
       '--skip-docs',
       '--non-interactive',
       '--cli-path',
@@ -157,6 +161,9 @@ describe('command line', () => {
       logoutAfter: true,
       ephemeralProfile: true,
       dryRun: true,
+      maxDepth: 2,
+      verify: false,
+      uids: [],
       onlyDocs: false,
       skipDocs: true,
       nonInteractive: true,
@@ -172,6 +179,28 @@ describe('command line', () => {
     expect(config).toMatchObject({ onlyDocs: true, skipDocs: false, dryRun: false });
   });
 
+  it('maps the phase 2 test helpers --limit and --uid (repeatable, deduped)', async () => {
+    const config = await parseArgs([
+      '--only-docs',
+      '--limit',
+      '1',
+      '--uid',
+      'vol~link1',
+      '--uid',
+      ' vol~link2 ',
+      '--uid',
+      'vol~link1',
+    ]);
+    expect(config).toMatchObject({ onlyDocs: true, limit: 1, uids: ['vol~link1', 'vol~link2'] });
+  });
+
+  it('maps --verify', async () => {
+    expect(await parseArgs(['--verify', '--out', '/tmp/x'])).toMatchObject({
+      verify: true,
+      outDir: '/tmp/x',
+    });
+  });
+
   it.each([
     [['--pace', '0-2']],
     [['--only-docs', '--skip-docs']],
@@ -181,6 +210,19 @@ describe('command line', () => {
     [['--docs-formats', 'pdf']],
     [['--browser-channel', 'firefox']],
     [['--unknown-flag']],
+    [['--max-depth', '1']],
+    [['--dry-run', '--max-depth', '-1']],
+    [['--dry-run', '--max-depth', 'two']],
+    [['--limit', '0']],
+    [['--limit', '1.5']],
+    [['--uid', 'not-a-uid']],
+    [['--uid', 'a~b~c']],
+    [['--dry-run', '--limit', '1']],
+    [['--skip-docs', '--uid', 'v~l']],
+    [['--verify', '--dry-run']],
+    [['--verify', '--only-docs']],
+    [['--verify', '--logout-after']],
+    [['--verify', '--limit', '2']],
   ])('rejects %j', async (args) => {
     await expect(parseArgs(args)).rejects.toThrow();
   });

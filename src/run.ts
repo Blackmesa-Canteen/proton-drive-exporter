@@ -22,11 +22,12 @@ import {
 } from './preflight/index.js';
 import { runProtonCli } from './protonCli/spawn.js';
 import {
-  EXPORTER_MANIFEST_FILE,
+  DRY_RUN_FILE,
   ExporterManifestReadError,
   buildExporterManifest,
   phase2StatusOf,
-  readExporterManifest,
+  readQueueSource,
+  withMoreQueued,
   withPhase2,
   writeExporterManifest,
   type ExporterManifest,
@@ -35,22 +36,49 @@ import {
   formatDryRunSummary,
   formatPhase1Summary,
   formatPhase2Summary,
+  formatSharedSummary,
+  formatTrashSummary,
+  formatVerifySummary,
   queuedLine,
 } from './report/summary.js';
+import { verifyExport, verifyPassed } from './report/verify.js';
 import {
-  NOT_YET_IMPLEMENTED_SECTIONS,
   collectDocsQueue,
   createCliLister,
+  createCliUidResolver,
   createInfoKindResolver,
+  downloadSharedRoots,
+  enumerateSharedWithMe,
+  inventoryTrash,
+  pacedLister,
   readSectionManifests,
   runTakeout,
+  sharedComplete,
+  summariseShared,
+  summariseTrash,
   takeoutSectionsOf,
   walkDrive,
+  writeSharedManifest,
   type DryRunReport,
+  type QueuedDocument,
 } from './takeout/index.js';
+import { equivalentCommand } from './tui/command.js';
 import { isInteractive } from './tui/interactive.js';
-import { LOGIN_NEEDS_HEADED_MESSAGE, LOGIN_PROMPT, formatDocumentProgress } from './tui/phase2.js';
+import {
+  LOGIN_NEEDS_HEADED_MESSAGE,
+  LOGIN_PROMPT,
+  Phase2Tally,
+  formatDocumentProgress,
+} from './tui/phase2.js';
 import { formatPreflight, renderPreflight } from './tui/preflight.js';
+import {
+  DRY_RUN_PACE_NOTE,
+  PROGRESS_INTERVAL_MS,
+  Throttle,
+  formatPhase2Progress,
+  formatWalkProgress,
+  type WalkProgress,
+} from './tui/progress.js';
 import { getSymbols } from './tui/symbols.js';
 import { renderWelcome } from './tui/welcome.js';
 import { writeJsonAtomic } from './util/fs.js';
@@ -58,7 +86,7 @@ import { createLogger, type Logger } from './util/logger.js';
 import type { Sleep } from './util/sleep.js';
 import { TOOL_VERSION } from './version.js';
 
-export const DRY_RUN_FILE = 'dry-run.json';
+export { DRY_RUN_FILE };
 
 /** Thrown to end the run with exit code 1 after the problem was already explained. */
 export class RunAbortedError extends Error {
@@ -73,7 +101,12 @@ interface Ui {
   interactive: boolean;
   welcome(): void;
   preflight(report: Readonly<PreflightReport>): void;
+  info(message: string): void;
   warn(message: string): void;
+  /**
+   * Runs `work` behind a status line. `update` replaces the line; non-interactive output prints it
+   * at most every 5 s, plus the last one when the work ends.
+   */
   task<T>(label: string, work: (update: (message: string) => void) => Promise<T>): Promise<T>;
   /** A long-running status line that can be paused while the user is asked something. */
   progress(label: string): Progress;
@@ -86,7 +119,10 @@ interface Ui {
 }
 
 interface Progress {
+  /** Replaces the status line (throttled in non-interactive output). */
   update(message: string): void;
+  /** A short message that must be seen (retries, failures): never throttled. */
+  notice(message: string): void;
   pause(): void;
   resume(): void;
   stop(message: string, ok: boolean): void;
@@ -109,13 +145,18 @@ const interactiveUi: Ui = {
   interactive: true,
   welcome: renderWelcome,
   preflight: renderPreflight,
+  info: (message) => log.info(message),
   warn: (message) => log.warn(message),
   async task(label, work) {
     const s = spinner();
     s.start(label);
+    let last = label;
     try {
-      const result = await work((message) => s.message(message));
-      s.stop(label);
+      const result = await work((message) => {
+        last = message;
+        s.message(message);
+      });
+      s.stop(last);
       return result;
     } catch (error) {
       s.error(label);
@@ -127,11 +168,13 @@ const interactiveUi: Ui = {
     let active = true;
     let last = label;
     s.start(label);
+    const update = (message: string) => {
+      last = message;
+      if (active) s.message(message);
+    };
     return {
-      update(message) {
-        last = message;
-        if (active) s.message(message);
-      },
+      update,
+      notice: update,
       pause() {
         if (!active) return;
         s.stop(last);
@@ -169,24 +212,55 @@ function writeErr(text: string): void {
   process.stderr.write(text.endsWith('\n') ? text : `${text}\n`);
 }
 
-function nonInteractiveUi(): Ui {
+/** Status line for non-interactive output: printed at most every interval, last one on finish. */
+function throttledLine(clock: () => number) {
+  const throttle = new Throttle(PROGRESS_INTERVAL_MS, clock);
+  let pending: string | undefined;
+  return {
+    update(message: string) {
+      if (throttle.due()) {
+        writeErr(message);
+        pending = undefined;
+      } else {
+        pending = message;
+      }
+    },
+    flush() {
+      if (pending !== undefined) writeErr(pending);
+      pending = undefined;
+    },
+  };
+}
+
+function nonInteractiveUi(clock: () => number): Ui {
   const symbols = getSymbols();
   return {
     interactive: false,
     welcome: () => undefined,
     preflight: (report) => writeErr(formatPreflight(report, symbols).join('\n')),
+    info: (message) => writeErr(message),
     warn: (message) => writeErr(`${symbols.warn} ${message}`),
     async task(label, work) {
       writeErr(`${label}...`);
-      return work(() => undefined);
+      const line = throttledLine(clock);
+      try {
+        return await work((message) => line.update(message));
+      } finally {
+        line.flush();
+      }
     },
     progress(label) {
       writeErr(`${label}...`);
+      const line = throttledLine(clock);
       return {
-        update: (message) => writeErr(message),
+        update: (message) => line.update(message),
+        notice: (message) => writeErr(message),
         pause: () => undefined,
         resume: () => undefined,
-        stop: (message) => writeErr(message),
+        stop: (message) => {
+          line.flush();
+          writeErr(message);
+        },
       };
     },
     summary: (title, lines) => writeErr([`${title}:`, ...lines].join('\n')),
@@ -197,17 +271,41 @@ function nonInteractiveUi(): Ui {
   };
 }
 
+/** Re-renders a status line every second (elapsed time), until the returned stop is called. */
+function startTicker(render: () => void, intervalMs = 1000): () => void {
+  const timer = setInterval(render, intervalMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 export interface RunDeps {
   run?: RunProtonCli;
   sleep?: Sleep;
   now?: () => Date;
+  /** Milliseconds for elapsed times and progress throttling. Default `Date.now`. */
+  clock?: () => number;
   /** Phase 2; stubbed in tests so no browser starts. */
   runDocsExport?: RunDocsExport;
   /** `--logout-after` profile removal; returns the removed path or null. */
   removeProfile?: () => Promise<string | null>;
 }
 
-async function preflightStage(config: ExportConfig, ui: Ui, run: RunProtonCli) {
+interface Ctx {
+  config: ExportConfig;
+  ui: Ui;
+  run: RunProtonCli;
+  deps: RunDeps;
+  logger: Logger;
+  now: () => Date;
+  clock: () => number;
+}
+
+function sleepOpt(deps: RunDeps): { sleep?: Sleep } {
+  return deps.sleep !== undefined ? { sleep: deps.sleep } : {};
+}
+
+async function preflightStage(ctx: Ctx) {
+  const { config, ui, run } = ctx;
   let report = await ui.task('Checking the official proton-drive CLI', () =>
     runPreflight(config, { run }),
   );
@@ -245,29 +343,41 @@ async function writeDryRunFile(
   return file;
 }
 
-async function dryRunStage(
-  config: ExportConfig,
-  ui: Ui,
-  binary: string,
-  run: RunProtonCli,
-  deps: RunDeps,
-): Promise<void> {
+async function dryRunStage(ctx: Ctx, binary: string): Promise<void> {
+  const { config, ui, run, deps } = ctx;
+  ui.info(DRY_RUN_PACE_NOTE);
+  const started = ctx.clock();
   const report = await ui.task(
     'Listing your Drive, one folder at a time (no downloads)',
-    (update) =>
-      walkDrive(config.include, createCliLister(binary, run), {
-        ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
-        onProgress: (calls) => update(`Listing your Drive (${calls} folders listed)`),
-      }),
+    async (update) => {
+      let last: WalkProgress = { listCalls: 0, files: 0, docs: 0, sheets: 0 };
+      const render = () => update(formatWalkProgress(last, ctx.clock() - started));
+      const stopTicker = startTicker(render);
+      try {
+        return await walkDrive(config.include, createCliLister(binary, run), {
+          ...sleepOpt(deps),
+          ...(config.maxDepth !== undefined ? { maxDepth: config.maxDepth } : {}),
+          resolveUid: createCliUidResolver(binary, run),
+          onProgress: (progress) => {
+            last = progress;
+            render();
+          },
+        });
+      } finally {
+        stopTicker();
+        render();
+      }
+    },
   );
+  const symbols = getSymbols();
   try {
-    const file = await writeDryRunFile(config.outDir, report, (deps.now ?? (() => new Date()))());
+    const file = await writeDryRunFile(config.outDir, report, ctx.now());
     ui.summary('Dry run', [
-      ...formatDryRunSummary(report, getSymbols(), config.verbose),
+      ...formatDryRunSummary(report, symbols, config.verbose),
       `Written to ${file}`,
     ]);
   } catch (error) {
-    ui.summary('Dry run', formatDryRunSummary(report, getSymbols(), config.verbose));
+    ui.summary('Dry run', formatDryRunSummary(report, symbols, config.verbose));
     const code = (error as NodeJS.ErrnoException).code ?? 'error';
     ui.warn(`Could not write ${DRY_RUN_FILE} into the output folder (${code}); printed only.`);
   }
@@ -275,27 +385,44 @@ async function dryRunStage(
   ui.done('Dry run finished: nothing was downloaded.');
 }
 
+/**
+ * Phase 1: takeout for my-files, devices, photos, revisions. Returns the manifest (written), or
+ * undefined when the user declined. Without a takeout section but with an opt-in section, returns
+ * a manifest without phase 1 for the opt-in stages to fill.
+ */
 async function takeoutStage(
-  config: ExportConfig,
-  ui: Ui,
+  ctx: Ctx,
   preflight: PreflightReport,
   binary: string,
-  run: RunProtonCli,
-  deps: RunDeps,
 ): Promise<ExporterManifest | undefined> {
+  const { config, ui, run, deps } = ctx;
   const sections = takeoutSectionsOf(config.include);
-  const later = NOT_YET_IMPLEMENTED_SECTIONS.filter((section) => config.include.includes(section));
-  if (later.length > 0) {
-    ui.warn(`${later.join(', ')}: not implemented yet (milestone M3, PLAN.md 3.1b); skipped.`);
-  }
+  const optIn = config.include.filter((s) => s === 'shared-with-me' || s === 'trash');
+  const base = {
+    toolVersion: TOOL_VERSION,
+    createdAt: ctx.now(),
+    cliPath: binary,
+    checksum: preflight.checksum,
+    version: preflight.version,
+  };
   if (sections.length === 0) {
-    ui.fail('No takeout section selected (my-files, devices, photos, revisions): nothing to do.');
-    throw new RunAbortedError('no takeout section selected');
+    if (optIn.length === 0) {
+      ui.fail('No section selected: nothing to do.');
+      throw new RunAbortedError('no section selected');
+    }
+    await mkdir(config.outDir, { recursive: true, mode: 0o700 });
+    return buildExporterManifest({
+      ...base,
+      takeout: null,
+      sectionManifests: null,
+      docsQueue: { queue: [], invalid: [] },
+    });
   }
 
   ui.summary('Phase 1: files, device backups and photos', [
     `Output folder  ${config.outDir}`,
     `Sections       ${sections.join(', ')}`,
+    ...(optIn.length > 0 ? [`Then          ${optIn.join(', ')}`] : []),
     '',
     'The official CLI downloads everything selected. This can take a long time; re-runs skip',
     'files that are already there.',
@@ -324,47 +451,147 @@ async function takeoutStage(
     () =>
       collectDocsQueue(sectionManifests.sections, {
         resolveKind: createInfoKindResolver(binary, run),
-        ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
+        ...sleepOpt(deps),
       }),
   );
 
-  const manifest = buildExporterManifest({
-    toolVersion: TOOL_VERSION,
-    createdAt: (deps.now ?? (() => new Date()))(),
-    cliPath: binary,
-    checksum: preflight.checksum,
-    version: preflight.version,
-    takeout,
-    sectionManifests,
-    docsQueue,
-  });
+  const manifest = buildExporterManifest({ ...base, takeout, sectionManifests, docsQueue });
   const file = await writeExporterManifest(config.outDir, manifest);
   ui.summary('Phase 1 summary', [
     ...formatPhase1Summary(manifest, getSymbols(), config.verbose),
     `Manifest: ${file}`,
   ]);
-  if (manifest.phase1.status !== 'completed') process.exitCode = 1;
+  if (manifest.phase1?.status !== 'completed') process.exitCode = 1;
   return manifest;
 }
 
-/** Phase 2 (PLAN.md 3.2): the queue through the web editor; updates exporter-manifest.json. */
-async function docsStage(
-  config: ExportConfig,
-  ui: Ui,
+/** `--include shared-with-me` (PLAN.md 3.1b): enumerate, download, manifest, queue shared docs. */
+async function sharedStage(
+  ctx: Ctx,
+  binary: string,
   manifest: ExporterManifest,
-  logger: Logger,
-  deps: RunDeps,
 ): Promise<ExporterManifest> {
+  const { config, ui, run, deps } = ctx;
+  const lister = pacedLister(createCliLister(binary, run), sleepOpt(deps));
+  const started = ctx.clock();
+  const found = { files: 0, docs: 0, sheets: 0 };
+  const enumeration = await ui.task(
+    'Shared with you: listing (nothing downloaded yet)',
+    async (update) => {
+      const render = () =>
+        update(formatWalkProgress({ listCalls: lister.calls, ...found }, ctx.clock() - started));
+      const stopTicker = startTicker(render);
+      try {
+        return await enumerateSharedWithMe({
+          list: async (remotePath) => {
+            try {
+              return await lister.list(remotePath);
+            } finally {
+              render();
+            }
+          },
+          resolveUid: createCliUidResolver(binary, run),
+          found,
+        });
+      } finally {
+        stopTicker();
+        render();
+      }
+    },
+  );
+
+  const downloadable = enumeration.roots.filter(
+    (root) => root.download.status === 'pending' && enumeration.remotePaths.has(root.uid),
+  ).length;
+  if (downloadable > 0) {
+    const go = await ui.confirm(
+      `Download ${downloadable} item${downloadable === 1 ? '' : 's'} shared with you into ` +
+        'shared-with-me/ with the official CLI?',
+    );
+    if (go) {
+      await ui.task('Shared with you: proton-drive filesystem download', (update) =>
+        downloadSharedRoots(binary, config.outDir, enumeration, {
+          run,
+          onRoot: (index, total) => update(`Shared item ${index + 1}/${total}: downloading`),
+          onStderr: ui.interactive
+            ? (chunk) => {
+                const line = progressLine(chunk);
+                if (line !== undefined) update(line);
+              }
+            : (chunk) => process.stderr.write(chunk),
+        }),
+      );
+    } else {
+      ui.warn('Shared items not downloaded; run again to download them.');
+    }
+  }
+  await writeSharedManifest(config.outDir, enumeration, ctx.now());
+  const summary = summariseShared(enumeration);
+  ui.summary('Shared with you', formatSharedSummary(summary, getSymbols()));
+  const notDownloaded = enumeration.roots.filter((root) => root.download.status === 'pending');
+  if (!sharedComplete(summary) || notDownloaded.length > 0) process.exitCode = 1;
+  return { ...withMoreQueued(manifest, enumeration.queue), sharedWithMe: summary };
+}
+
+/** `--include trash`: inventory only, nothing downloaded or restored. */
+async function trashStage(
+  ctx: Ctx,
+  binary: string,
+  manifest: ExporterManifest,
+): Promise<ExporterManifest> {
+  const { config, ui, run, deps } = ctx;
+  const lister = pacedLister(createCliLister(binary, run), sleepOpt(deps));
+  const inventories = await ui.task(
+    'Trash: listing /trash and /photos-trash (inventory only)',
+    () => inventoryTrash(lister.list, config.outDir, ctx.now()),
+  );
+  const summary = summariseTrash(inventories);
+  ui.summary('Trash inventory', formatTrashSummary(summary, getSymbols()));
+  if (summary.sections.some((section) => section.listingError)) process.exitCode = 1;
+  return { ...manifest, trash: summary };
+}
+
+/** `--uid` then `--limit` applied to the queue. Pure. */
+export function selectQueue(
+  queue: readonly QueuedDocument[],
+  config: Pick<ExportConfig, 'uids' | 'limit'>,
+): { selected: QueuedDocument[]; unknownUids: number } {
+  let selected = [...queue];
+  let unknownUids = 0;
+  if (config.uids.length > 0) {
+    const wanted = new Set(config.uids);
+    selected = selected.filter((doc) => wanted.has(doc.uid));
+    const present = new Set(selected.map((doc) => doc.uid));
+    unknownUids = config.uids.filter((uid) => !present.has(uid)).length;
+  }
+  if (config.limit !== undefined) selected = selected.slice(0, config.limit);
+  return { selected, unknownUids };
+}
+
+/** Phase 2 (PLAN.md 3.2): the queue through the web editor; updates exporter-manifest.json. */
+async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<ExporterManifest> {
+  const { config, ui, deps, logger } = ctx;
   const queue = manifest.phase2.queue;
+  const { selected, unknownUids } = selectQueue(queue, config);
+  if (unknownUids > 0) {
+    ui.warn(`${unknownUids} of the --uid values are not in the queue; they are ignored.`);
+  }
+  if (selected.length === 0) {
+    ui.warn('No queued Doc or Sheet matches --uid/--limit: phase 2 not run.');
+    return manifest;
+  }
+  const partial = selected.length < queue.length;
   const browser = config.headless
     ? 'A headless browser will start.'
     : 'A browser window will open.';
-  if (
-    !(await ui.confirm(`Export ${queue.length} Docs/Sheets through the web editor? ${browser}`))
-  ) {
+  const what = partial
+    ? `${selected.length} of the ${queue.length} queued Docs/Sheets (--limit/--uid)`
+    : `${queue.length} Docs/Sheets`;
+  if (!(await ui.confirm(`Export ${what} through the web editor? ${browser}`))) {
     ui.warn('Docs and Sheets not exported; run again with --only-docs to export them later.');
     return manifest;
   }
+  const shared = selected.some((doc) => doc.sectionPath === 'shared-with-me');
   ui.summary('Phase 2: Docs and Sheets', [
     `Docs formats    ${config.docsFormats.join(', ')}`,
     `Sheets formats  ${config.sheetsFormats.join(', ')}`,
@@ -373,20 +600,43 @@ async function docsStage(
     '',
     'One document at a time. The browser only opens each document and clicks its Download menu;',
     'it never types. If Proton asks you to log in, do it in the browser window yourself.',
+    ...(shared
+      ? ['Opening a document shared with you shows you as present to its owner, as in the web app.']
+      : []),
   ]);
 
   const progress = ui.progress('Phase 2: exporting Docs and Sheets');
+  const tally = new Phase2Tally();
+  const started = ctx.clock();
+  let current = '';
+  const render = () => {
+    const counts = formatPhase2Progress(
+      {
+        done: tally.done,
+        total: selected.length,
+        exported: tally.exported,
+        skipped: tally.skipped,
+        failed: tally.failed,
+      },
+      ctx.clock() - started,
+    );
+    progress.update(ui.interactive && current.length > 0 ? `${current} | ${counts}` : counts);
+  };
+  const stopTicker = startTicker(render);
   const runDocs = deps.runDocsExport ?? defaultRunDocsExport;
   let report;
   try {
-    report = await runDocs(queue, config, {
+    report = await runDocs(selected, config, {
       toolVersion: TOOL_VERSION,
       logger,
-      ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
+      ...sleepOpt(deps),
       ...(deps.now !== undefined ? { now: deps.now } : {}),
-      onProgress: (index, total, result) =>
-        progress.update(formatDocumentProgress(index, total, result)),
-      onNotice: (message) => progress.update(message),
+      onProgress: (index, total, result) => {
+        if (result !== null) tally.record(result);
+        current = formatDocumentProgress(index, total, result);
+        render();
+      },
+      onNotice: (message) => progress.notice(message),
       onLoginRequired: async () => {
         if (!ui.interactive || config.headless) {
           throw new LoginRequiredError(LOGIN_NEEDS_HEADED_MESSAGE);
@@ -409,9 +659,13 @@ async function docsStage(
       },
     });
   } catch (error) {
+    stopTicker();
     progress.stop('Phase 2 stopped by an error', false);
     throw error;
   }
+  stopTicker();
+  current = '';
+  render();
   const status = phase2StatusOf(report);
   progress.stop('Phase 2 finished', status === 'completed');
 
@@ -419,6 +673,12 @@ async function docsStage(
   const file = await writeExporterManifest(config.outDir, updated);
   ui.summary('Phase 2 summary', [
     ...formatPhase2Summary(report, getSymbols(), config.verbose),
+    ...(partial
+      ? [
+          `Only ${selected.length} of ${queue.length} queued Docs/Sheets were selected ` +
+            '(--limit/--uid). Run again without them for the rest; finished ones are skipped.',
+        ]
+      : []),
     `Manifest: ${file}`,
   ]);
   if (status !== 'completed') process.exitCode = 1;
@@ -426,13 +686,8 @@ async function docsStage(
 }
 
 /** `--logout-after`: `proton-drive auth logout`, then delete the browser profile. */
-async function logoutStage(
-  config: ExportConfig,
-  ui: Ui,
-  binary: string | null,
-  run: RunProtonCli,
-  deps: RunDeps,
-): Promise<void> {
+async function logoutStage(ctx: Ctx, binary: string | null): Promise<void> {
+  const { config, ui, run, deps } = ctx;
   const symbols = getSymbols();
   const lines: string[] = [];
   let cli = binary;
@@ -483,42 +738,36 @@ async function logoutStage(
 }
 
 /** Phase 2 after phase 1, unless `--skip-docs`; then the JSON result and the closing line. */
-async function afterPhase1(
-  config: ExportConfig,
-  ui: Ui,
-  manifest: ExporterManifest,
-  logger: Logger,
-  deps: RunDeps,
-): Promise<void> {
+async function afterPhase1(ctx: Ctx, manifest: ExporterManifest): Promise<void> {
+  const { config, ui } = ctx;
   let final = manifest;
   const queued = manifest.phase2.queue.length;
   if (config.skipDocs) {
     if (queued > 0) ui.warn('--skip-docs: Docs and Sheets not exported; use --only-docs later.');
   } else if (queued > 0) {
-    final = await docsStage(config, ui, manifest, logger, deps);
+    final = await docsStage(ctx, manifest);
   }
   ui.json(final);
   if (final.phase2.report === null) {
     ui.done(queued > 0 ? queuedLine(queued) : 'Export finished: no Docs or Sheets to export.');
   } else {
     ui.done(
-      final.phase2.status === 'completed'
+      final.phase2.status === 'completed' && process.exitCode !== 1
         ? 'Export finished.'
         : 'Export finished with problems: see the summary and exporter-manifest.json.',
     );
   }
 }
 
-/** `--only-docs`: phase 2 from the queue in an existing exporter-manifest.json. */
-async function onlyDocsStage(
-  config: ExportConfig,
-  ui: Ui,
-  logger: Logger,
-  deps: RunDeps,
-): Promise<void> {
-  let manifest: ExporterManifest;
+/**
+ * `--only-docs`: phase 2 from the queue in an existing exporter-manifest.json, or from the
+ * Docs/Sheets list of dry-run.json when there is no exporter-manifest.json yet.
+ */
+async function onlyDocsStage(ctx: Ctx): Promise<void> {
+  const { config, ui } = ctx;
+  let source;
   try {
-    manifest = await readExporterManifest(config.outDir);
+    source = await readQueueSource(config.outDir, TOOL_VERSION, ctx.now());
   } catch (error) {
     if (error instanceof ExporterManifestReadError) {
       ui.fail(error.message);
@@ -527,53 +776,115 @@ async function onlyDocsStage(
     throw error;
   }
   ui.summary('Docs and Sheets only', [
-    `Queue read from ${path.join(config.outDir, EXPORTER_MANIFEST_FILE)}`,
-    `${manifest.phase2.queue.length} Docs/Sheets queued; phase 1 is not run.`,
+    `Queue read from ${path.join(config.outDir, source.source)}`,
+    `${source.manifest.phase2.queue.length} Docs/Sheets queued; phase 1 is not run.`,
+    ...(source.source === DRY_RUN_FILE
+      ? ['No exporter-manifest.json yet: one is written with the phase 2 result.']
+      : []),
   ]);
-  await afterPhase1(config, ui, manifest, logger, deps);
+  await afterPhase1(ctx, source.manifest);
+}
+
+/** `--verify`: checks the export on disk. No CLI, no browser, no network. */
+async function verifyStage(ctx: Ctx): Promise<void> {
+  const { config, ui } = ctx;
+  let report;
+  try {
+    report = await ui.task('Verifying the export on disk (no network)', () =>
+      verifyExport(config.outDir, { now: ctx.now }),
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      const message = `No export found at ${config.outDir}; pass the right --out.`;
+      ui.fail(message);
+      throw new RunAbortedError(message);
+    }
+    throw error;
+  }
+  ui.summary('Verify', formatVerifySummary(report, getSymbols(), config.verbose));
+  ui.json(report);
+  if (verifyPassed(report)) {
+    ui.done('Verify finished: no problems found.');
+  } else {
+    process.exitCode = 1;
+    ui.done('Verify finished with problems.');
+  }
 }
 
 /**
- * Entry point: preflight, then either the dry run (list, no downloads) or phase 1 (takeout,
- * section manifests, Docs/Sheets queue, exporter-manifest.json) followed by phase 2 (Docs and
- * Sheets through the web editor). `--only-docs` skips preflight and phase 1 and reads the queue
- * from an existing exporter-manifest.json; `--skip-docs` stops after phase 1. `--logout-after`
- * runs `proton-drive auth logout` and deletes the browser profile at the very end.
+ * Entry point. `--verify` only checks files on disk. `--only-docs` skips preflight and phase 1 and
+ * reads the queue from exporter-manifest.json (or dry-run.json). Otherwise: preflight, then either
+ * the dry run (list, no downloads) or phase 1 (takeout), shared-with-me, trash inventory, and
+ * phase 2 (Docs and Sheets through the web editor) unless `--skip-docs`. `--logout-after` runs
+ * `proton-drive auth logout` and deletes the browser profile at the very end. An interactive run
+ * ends with the equivalent non-interactive command line.
  */
 export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promise<void> {
   const logger = createLogger({ verbose: config.verbose });
   logger.debug({ config }, 'resolved configuration');
-  const ui = isInteractive({ nonInteractive: config.nonInteractive })
+  const clock = deps.clock ?? Date.now;
+  const base = isInteractive({ nonInteractive: config.nonInteractive })
     ? interactiveUi
-    : nonInteractiveUi();
-  const run = deps.run ?? runProtonCli;
+    : nonInteractiveUi(clock);
+  let echoed = false;
+  const echoCommand = () => {
+    if (!base.interactive || echoed) return;
+    echoed = true;
+    base.summary('The same run without prompts', [equivalentCommand(config)]);
+  };
+  const ui: Ui = {
+    ...base,
+    done: (message) => {
+      echoCommand();
+      base.done(message);
+    },
+    fail: (message) => {
+      echoCommand();
+      base.fail(message);
+    },
+  };
+  const ctx: Ctx = {
+    config,
+    ui,
+    run: deps.run ?? runProtonCli,
+    deps,
+    logger,
+    now: deps.now ?? (() => new Date()),
+    clock,
+  };
 
   ui.welcome();
   let binary: string | null = null;
   try {
-    if (config.onlyDocs) {
-      await onlyDocsStage(config, ui, logger, deps);
+    if (config.verify) {
+      await verifyStage(ctx);
+    } else if (config.onlyDocs) {
+      await onlyDocsStage(ctx);
     } else {
-      const preflight = await preflightStage(config, ui, run);
+      const preflight = await preflightStage(ctx);
       binary = preflight.binary;
       if (config.dryRun) {
-        await dryRunStage(config, ui, preflight.binary, run, deps);
+        await dryRunStage(ctx, preflight.binary);
       } else {
-        const manifest = await takeoutStage(
-          config,
-          ui,
-          preflight.report,
-          preflight.binary,
-          run,
-          deps,
-        );
-        if (manifest !== undefined) await afterPhase1(config, ui, manifest, logger, deps);
+        let manifest = await takeoutStage(ctx, preflight.report, preflight.binary);
+        if (manifest !== undefined) {
+          if (config.include.includes('shared-with-me')) {
+            manifest = await sharedStage(ctx, preflight.binary, manifest);
+          }
+          if (config.include.includes('trash')) {
+            manifest = await trashStage(ctx, preflight.binary, manifest);
+          }
+          await writeExporterManifest(config.outDir, manifest);
+          await afterPhase1(ctx, manifest);
+        }
       }
     }
   } catch (error) {
     if (!(error instanceof RunAbortedError)) throw error;
     process.exitCode = 1;
   } finally {
-    if (config.logoutAfter) await logoutStage(config, ui, binary, run, deps);
+    if (config.logoutAfter) await logoutStage(ctx, binary);
+    echoCommand();
   }
 }

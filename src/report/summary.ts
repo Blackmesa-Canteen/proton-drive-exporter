@@ -2,7 +2,10 @@ import type { Phase2Report } from '../docsExport/run.js';
 import type { DryRunReport } from '../takeout/dryRun.js';
 import type { QueuedDocument } from '../takeout/docsQueue.js';
 import type { Symbols } from '../tui/symbols.js';
+import type { SharedSummary } from '../takeout/sharedWithMe.js';
+import type { TrashSummary } from '../takeout/trash.js';
 import type { ExporterManifest } from './exporterManifest.js';
+import type { VerifyReport } from './verify.js';
 
 /** `1536` → `1.5 KiB`. */
 export function formatBytes(bytes: number): string {
@@ -39,7 +42,8 @@ export function formatDryRunSummary(
         ? formatBytes(s.bytes)
         : `${formatBytes(s.bytes)} (size known for ${s.filesWithSize} of ${s.files} files)`;
     lines.push(
-      `${s.section}${s.section === 'devices' ? ` (${s.devices} devices)` : ''}: ` +
+      `${s.section}${s.section === 'devices' ? ` (${s.devices} devices)` : ''}` +
+        `${s.section === 'shared-with-me' ? ` (${s.sharedRoots} shared items)` : ''}: ` +
         `${s.files} files, ${s.folders} folders, ${size}, ${s.docs} Docs, ${s.sheets} Sheets`,
     );
     const issues = [
@@ -47,6 +51,8 @@ export function formatDryRunSummary(
       [s.invalidEntries, 'unrecognised entries skipped'],
       [s.listingErrors, 'folders could not be listed'],
       [s.duplicateDeviceNames, 'devices share a name with another device and were skipped'],
+      [s.manualRoots, 'shared items need a manual download (duplicate or unusable name)'],
+      [s.foldersNotListed, 'folders below --max-depth not listed (their content is not counted)'],
     ] as const;
     for (const [count, label] of issues) {
       if (count > 0) lines.push(`  ${symbols.warn} ${count} ${label}`);
@@ -76,6 +82,14 @@ export function formatPhase1Summary(
   verbose = false,
 ): string[] {
   const { phase1, phase2 } = manifest;
+  if (phase1 === null) {
+    return [
+      'Phase 1 (takeout) was not run.',
+      `Docs: ${phase2.docs}, Sheets: ${phase2.sheets}, kind unknown: ${phase2.unknownKind}`,
+      '',
+      queuedLine(phase2.queued),
+    ];
+  }
   const lines = phase1.sections.map(
     (s) =>
       `${s.section}: ${s.items} exported, ${s.docsAndSheets} Docs/Sheets queued, ` +
@@ -162,5 +176,98 @@ export function formatPhase2Summary(
       lines.push(`  ${symbols.fail} ${entry.uid} ${entry.format ?? ''} ${entry.error}`);
     }
   }
+  return lines;
+}
+
+/** Human summary of the shared-with-me download. Counts only. Pure. */
+export function formatSharedSummary(
+  summary: Readonly<SharedSummary>,
+  symbols: Readonly<Symbols>,
+): string[] {
+  const lines = [
+    `Shared with you: ${summary.roots} items (${summary.downloaded} downloaded, ` +
+      `${summary.failed} failed)`,
+    `Files: ${summary.files}, Docs: ${summary.docs}, Sheets: ${summary.sheets} (Docs and Sheets ` +
+      'go to phase 2)',
+  ];
+  if (summary.manual > 0) {
+    lines.push(
+      `${symbols.warn} ${summary.manual} shared items cannot be downloaded by the official CLI ` +
+        '(same name as another shared item, or a name it cannot address). Download them in the ' +
+        `web app; their UIDs are in ${summary.manifest}.`,
+    );
+  }
+  if (summary.listingErrors > 0) {
+    lines.push(`${symbols.warn} ${summary.listingErrors} shared folders could not be listed`);
+  }
+  if (summary.failed > 0) {
+    lines.push(`${symbols.warn} Run again to retry: existing files are skipped, folders merged.`);
+  }
+  lines.push(`Manifest: ${summary.manifest}`);
+  return lines;
+}
+
+/** Human summary of the trash inventory. Counts only, never names. Pure. */
+export function formatTrashSummary(
+  summary: Readonly<TrashSummary>,
+  symbols: Readonly<Symbols>,
+): string[] {
+  const lines = summary.sections.map(
+    (s) =>
+      `${s.remotePath}: ${s.listingError ? `${symbols.fail} could not be listed` : `${s.items} items`}` +
+      ` (${s.file})`,
+  );
+  lines.push(
+    '',
+    'Inventory only: nothing in the trash was downloaded or restored.',
+    summary.items > 0
+      ? 'If anything there matters, restore it in the Proton web app and run this tool again.'
+      : 'The trash is empty.',
+  );
+  return lines;
+}
+
+/** Human summary of `--verify`. File paths only with `verbose`. Pure. */
+export function formatVerifySummary(
+  report: Readonly<VerifyReport>,
+  symbols: Readonly<Symbols>,
+  verbose = false,
+): string[] {
+  const { phase1, phase2 } = report;
+  const lines = [
+    `Docs/Sheets (phase 2): ${phase2.ok} ok, ${phase2.mismatch} mismatch, ${phase2.missing} ` +
+      'missing (size and SHA-256 against each .manifest.json)',
+    `Files (phase 1): ${phase1.ok} present, ${phase1.mismatch} mismatch, ${phase1.missing} missing`,
+  ];
+  if (phase1.ok + phase1.mismatch + phase1.missing > phase1.sizeChecked) {
+    lines.push(
+      `  ${symbols.bullet} Existence only: takeout's manifests record no size or checksum ` +
+        `(sizes compared for ${phase1.sizeChecked} files). The official CLI verifies content ` +
+        'while downloading.',
+    );
+  }
+  if (phase1.unknownManifests > 0) {
+    lines.push(
+      `  ${symbols.warn} ${phase1.unknownManifests} .manifest.json files had an unknown shape: ` +
+        'only the file next to each was checked for existence',
+    );
+  }
+  if (verbose) {
+    for (const problem of report.problems) {
+      lines.push(`  ${symbols.fail} ${problem.status}: ${problem.file} (${problem.detail})`);
+    }
+  } else if (report.problems.length > 0) {
+    lines.push(`  ${symbols.bullet} --verbose lists the affected files`);
+  }
+  const checked =
+    phase1.ok + phase1.mismatch + phase1.missing + phase2.ok + phase2.mismatch + phase2.missing;
+  lines.push(
+    '',
+    checked === 0
+      ? `${symbols.fail} Nothing was checked: no export manifests found in the output folder.`
+      : report.problems.length === 0
+        ? `${symbols.ok} Everything checked is present and intact.`
+        : `${symbols.fail} ${report.problems.length} problems found.`,
+  );
   return lines;
 }

@@ -28,3 +28,27 @@ export const LOGIN_NEEDS_HEADED_MESSAGE =
   'The browser is not logged in to Proton. Run this tool once in a terminal without --headless ' +
   'and without --non-interactive, log in in the browser window when asked, then run again. ' +
   'The login is kept in the browser profile; this tool never handles your password.';
+
+/** One outcome per document: failed if any format failed, exported if any was exported. Pure. */
+export function documentOutcomeOf(
+  result: Readonly<DocumentExportResult>,
+): 'exported' | 'skipped' | 'failed' {
+  if (result.outcomes.some((o) => o.status === 'failed')) return 'failed';
+  if (result.outcomes.some((o) => o.status === 'exported')) return 'exported';
+  return 'skipped';
+}
+
+/** Running per-document totals for the phase 2 progress line. */
+export class Phase2Tally {
+  exported = 0;
+  skipped = 0;
+  failed = 0;
+
+  record(result: Readonly<DocumentExportResult>): void {
+    this[documentOutcomeOf(result)] += 1;
+  }
+
+  get done(): number {
+    return this.exported + this.skipped + this.failed;
+  }
+}

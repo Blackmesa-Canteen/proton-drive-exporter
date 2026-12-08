@@ -2,6 +2,8 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
+import { splitNodeUid } from './protonCli/manifest.js';
+
 /** Sections the user can include. The first four map to `takeout run --include`. */
 export const SECTIONS = [
   'my-files',
@@ -60,6 +62,14 @@ export const ExportConfigSchema = z.strictObject({
   logoutAfter: z.boolean(),
   ephemeralProfile: z.boolean(),
   dryRun: z.boolean(),
+  /** Dry run only: folder depth still listed below a section root (root = 0). */
+  maxDepth: z.number().int().nonnegative().optional(),
+  /** Check an existing export on disk (sidecar SHA-256, takeout files present). No network. */
+  verify: z.boolean(),
+  /** Phase 2 only: export at most this many queued documents. */
+  limit: z.number().int().positive().optional(),
+  /** Phase 2 only: export only the queued documents with these UIDs. */
+  uids: z.array(z.string().min(1)),
   /** Skip phase 1; read the phase 2 queue from an existing exporter-manifest.json. */
   onlyDocs: z.boolean(),
   /** Phase 1 only; do not open a browser. */
@@ -144,6 +154,33 @@ export function parseSections(value: string): Section[] {
   return items as Section[];
 }
 
+/** Parses a non-negative whole number for `--max-depth`. */
+export function parseMaxDepth(value: string): number {
+  if (!/^\s*\d+\s*$/.test(value)) {
+    throw new ConfigError(`invalid --max-depth "${value}": expected a whole number, 0 or more`);
+  }
+  return Number(value);
+}
+
+/** Parses a positive whole number for `--limit`. */
+export function parseLimit(value: string): number {
+  if (!/^\s*\d+\s*$/.test(value) || Number(value) < 1) {
+    throw new ConfigError(`invalid --limit "${value}": expected a whole number, 1 or more`);
+  }
+  return Number(value);
+}
+
+/** Validates one `--uid` value (`<volumeId>~<linkId>`, as in exporter-manifest.json). */
+export function parseUid(value: string): string {
+  const uid = value.trim();
+  try {
+    splitNodeUid(uid);
+  } catch {
+    throw new ConfigError('invalid --uid: expected "<volumeId>~<linkId>" as in the manifests');
+  }
+  return uid;
+}
+
 /** Options as produced by commander (see src/program.ts). Unset flags are undefined. */
 export interface RawCliOptions {
   out?: string;
@@ -156,6 +193,10 @@ export interface RawCliOptions {
   logoutAfter?: boolean;
   ephemeralProfile?: boolean;
   dryRun?: boolean;
+  maxDepth?: number;
+  verify?: boolean;
+  limit?: number;
+  uid?: string[];
   onlyDocs?: boolean;
   skipDocs?: boolean;
   nonInteractive?: boolean;
@@ -183,6 +224,10 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     logoutAfter: raw.logoutAfter ?? false,
     ephemeralProfile: raw.ephemeralProfile ?? false,
     dryRun: raw.dryRun ?? false,
+    ...(raw.maxDepth !== undefined ? { maxDepth: raw.maxDepth } : {}),
+    verify: raw.verify ?? false,
+    ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+    uids: dedupe(raw.uid ?? []),
     onlyDocs: raw.onlyDocs ?? false,
     skipDocs: raw.skipDocs ?? false,
     nonInteractive: raw.nonInteractive ?? false,
@@ -198,6 +243,31 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     throw new ConfigError(
       '--only-docs and --dry-run cannot be combined (the dry run never opens a browser)',
     );
+  }
+  if (candidate.maxDepth !== undefined && !candidate.dryRun) {
+    throw new ConfigError('--max-depth only applies to --dry-run');
+  }
+  const phase2Filter = candidate.limit !== undefined || candidate.uids.length > 0;
+  if (phase2Filter && (candidate.dryRun || candidate.skipDocs)) {
+    throw new ConfigError(
+      '--limit and --uid select Docs/Sheets for phase 2; they cannot be combined with ' +
+        '--dry-run or --skip-docs',
+    );
+  }
+  if (candidate.verify) {
+    const others = [
+      ['--dry-run', candidate.dryRun],
+      ['--only-docs', candidate.onlyDocs],
+      ['--skip-docs', candidate.skipDocs],
+      ['--logout-after', candidate.logoutAfter],
+      ['--limit/--uid', phase2Filter],
+    ] as const;
+    const clash = others.filter(([, set]) => set).map(([flag]) => flag);
+    if (clash.length > 0) {
+      throw new ConfigError(
+        `--verify only checks files on disk; it cannot be combined with ${clash.join(', ')}`,
+      );
+    }
   }
   const parsed = ExportConfigSchema.safeParse(candidate);
   if (!parsed.success) {

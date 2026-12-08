@@ -17,6 +17,8 @@ import {
   formatPhase2Summary,
   phase2StatusOf,
   readExporterManifest,
+  readQueueSource,
+  withMoreQueued,
   withPhase2,
   writeExporterManifest,
 } from '../../src/report/index.js';
@@ -64,8 +66,8 @@ describe('exporter manifest', () => {
 
   it('is completed-with-errors when takeout reported errors or failed', async () => {
     // The my-files fixture has one error entry.
-    expect((await fixtureManifest()).phase1.status).toBe('completed-with-errors');
-    expect((await fixtureManifest(1)).phase1.takeoutExitCode).toBe(1);
+    expect((await fixtureManifest()).phase1?.status).toBe('completed-with-errors');
+    expect((await fixtureManifest(1)).phase1?.takeoutExitCode).toBe(1);
   });
 
   it('is written atomically as pretty JSON with mode 0600', async () => {
@@ -208,5 +210,67 @@ describe('phase 2 in the exporter manifest', () => {
     expect(lines[0]).toBe('Phase 2 [x] stopped early (4 Docs/Sheets in the queue)');
     expect(lines).toContain('[!] The browser is not logged in.');
     expect(lines).toContain('[!] 3 Docs/Sheets were not attempted; run again to resume.');
+  });
+});
+
+describe('manifests without phase 1', () => {
+  const doc = (uid: string) => ({
+    uid,
+    volumeId: uid.split('~')[0] ?? '',
+    linkId: uid.split('~')[1] ?? '',
+    sectionPath: 'shared-with-me',
+    relativePath: `Team/Team/${uid}`,
+    originalName: uid,
+    kind: 'doc' as const,
+  });
+
+  it('phase1 and cli are null when takeout did not run; the summary says so', () => {
+    const manifest = buildExporterManifest({
+      toolVersion: '0.0.0-test',
+      createdAt: new Date('2026-12-08T10:00:00.000Z'),
+      cliPath: null,
+      checksum: null,
+      version: null,
+      takeout: null,
+      sectionManifests: null,
+      docsQueue: { queue: [doc('v~a')], invalid: [] },
+    });
+    expect(manifest).toMatchObject({ cli: null, phase1: null, sharedWithMe: null, trash: null });
+    expect(formatPhase1Summary(manifest, ASCII_SYMBOLS)[0]).toBe('Phase 1 (takeout) was not run.');
+  });
+
+  it('withMoreQueued appends shared Docs/Sheets once and recounts', async () => {
+    const manifest = await fixtureManifest();
+    const more = withMoreQueued(manifest, [doc('v~a'), doc('v~a'), manifest.phase2.queue[0]!]);
+    expect(more.phase2.queued).toBe(manifest.phase2.queued + 1);
+    expect(more.phase2.docs).toBe(manifest.phase2.docs + 1);
+    expect(more.phase1).toEqual(manifest.phase1);
+  });
+
+  it('readQueueSource prefers exporter-manifest.json, falls back to dry-run.json', async () => {
+    tmp = await mkdtemp(path.join(os.tmpdir(), 'pde-queue-'));
+    await expect(readQueueSource(tmp, 't', new Date())).rejects.toThrow(
+      /needs exporter-manifest.json or dry-run.json/,
+    );
+    await writeFile(
+      path.join(tmp, 'dry-run.json'),
+      JSON.stringify({ dryRunVersion: 1, queue: [doc('v~a')] }),
+    );
+    const fromDryRun = await readQueueSource(tmp, 't', new Date('2026-12-08T10:00:00.000Z'));
+    expect(fromDryRun.source).toBe('dry-run.json');
+    expect(fromDryRun.manifest.phase2.queue).toEqual([doc('v~a')]);
+    expect(fromDryRun.manifest.phase1).toBeNull();
+
+    await writeExporterManifest(tmp, await fixtureManifest());
+    expect((await readQueueSource(tmp, 't', new Date())).source).toBe(EXPORTER_MANIFEST_FILE);
+
+    await writeFile(path.join(tmp, EXPORTER_MANIFEST_FILE), '{');
+    await expect(readQueueSource(tmp, 't', new Date())).rejects.toThrow(ExporterManifestReadError);
+  });
+
+  it('refuses a dry-run.json it does not understand', async () => {
+    tmp = await mkdtemp(path.join(os.tmpdir(), 'pde-queue-'));
+    await writeFile(path.join(tmp, 'dry-run.json'), JSON.stringify({ dryRunVersion: 2 }));
+    await expect(readQueueSource(tmp, 't', new Date())).rejects.toThrow(/not a dry run/);
   });
 });

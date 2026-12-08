@@ -10,9 +10,12 @@ import { isDocsSkippedItem } from '../protonCli/manifest.js';
 import type { DocsQueue, QueuedDocument } from '../takeout/docsQueue.js';
 import type { SectionManifests } from '../takeout/manifests.js';
 import type { TakeoutResult } from '../takeout/run.js';
+import type { SharedSummary } from '../takeout/sharedWithMe.js';
+import type { TrashSummary } from '../takeout/trash.js';
 import { writeJsonAtomic } from '../util/fs.js';
 
 export const EXPORTER_MANIFEST_FILE = 'exporter-manifest.json';
+export const DRY_RUN_FILE = 'dry-run.json';
 
 export interface Phase1SectionSummary {
   section: string;
@@ -30,6 +33,7 @@ export interface ExporterManifest {
   exporterManifestVersion: 1;
   tool: { name: 'proton-drive-exporter'; version: string };
   createdAt: string;
+  /** Null when no CLI was run (`--only-docs` from dry-run.json). */
   cli: {
     path: string;
     checksumVerified: boolean;
@@ -39,7 +43,8 @@ export interface ExporterManifest {
     sdkVersion: string | null;
     /** `version --json` output as printed (shape not verified yet). */
     versionOutput: unknown;
-  };
+  } | null;
+  /** Null when takeout was not run (only opt-in sections selected, or a queue from dry-run.json). */
   phase1: {
     status: 'completed' | 'completed-with-errors';
     takeoutExitCode: number | null;
@@ -51,7 +56,11 @@ export interface ExporterManifest {
     sections: Phase1SectionSummary[];
     missingSectionManifests: string[];
     totals: { items: number; docsAndSheets: number; otherSkipped: number; errors: number };
-  };
+  } | null;
+  /** `--include shared-with-me`; null when not selected. */
+  sharedWithMe: SharedSummary | null;
+  /** `--include trash` (inventory only); null when not selected. */
+  trash: TrashSummary | null;
   phase2: {
     /**
      * `pending`: queued, phase 2 not run yet (also after `--skip-docs` or a declined prompt);
@@ -82,11 +91,13 @@ export type Phase2Status = (typeof PHASE2_STATUSES)[number];
 export interface ExporterManifestInput {
   toolVersion: string;
   createdAt: Date;
-  cliPath: string;
+  /** Null when no CLI was involved. */
+  cliPath: string | null;
   checksum: ChecksumResult | null;
   version: VersionInfo | null;
-  takeout: TakeoutResult;
-  sectionManifests: SectionManifests;
+  /** Phase 1 results; null when takeout did not run. */
+  takeout: TakeoutResult | null;
+  sectionManifests: SectionManifests | null;
   docsQueue: DocsQueue;
 }
 
@@ -105,10 +116,12 @@ export function summariseSections(sectionManifests: SectionManifests): Phase1Sec
   });
 }
 
-/** Pure: builds `exporter-manifest.json` (PLAN.md 3.3) from the phase 1 results. */
-export function buildExporterManifest(input: ExporterManifestInput): ExporterManifest {
-  const { runManifest, exitCode } = input.takeout;
-  const sections = summariseSections(input.sectionManifests);
+function phase1Of(
+  takeout: TakeoutResult,
+  sectionManifests: SectionManifests,
+): NonNullable<ExporterManifest['phase1']> {
+  const { runManifest, exitCode } = takeout;
+  const sections = summariseSections(sectionManifests);
   const totals = { items: 0, docsAndSheets: 0, otherSkipped: 0, errors: 0 };
   for (const summary of sections) {
     totals.items += summary.items;
@@ -116,45 +129,80 @@ export function buildExporterManifest(input: ExporterManifestInput): ExporterMan
     totals.otherSkipped += summary.otherSkipped;
     totals.errors += summary.errors;
   }
-  const missing = [...input.sectionManifests.missing];
-  const queue = input.docsQueue.queue;
+  const missing = [...sectionManifests.missing];
   const clean = exitCode === 0 && totals.errors === 0 && missing.length === 0;
+  return {
+    status: clean ? 'completed' : 'completed-with-errors',
+    takeoutExitCode: exitCode,
+    startedAt: runManifest.startedAt,
+    finishedAt: runManifest.finishedAt,
+    cliVersion: runManifest.cliVersion,
+    sdkVersion: runManifest.sdkVersion ?? null,
+    included: [...runManifest.included],
+    sections,
+    missingSectionManifests: missing,
+    totals,
+  };
+}
+
+/** Queue counts for `phase2`. Pure. */
+export function queueStats(queue: readonly QueuedDocument[]) {
+  return {
+    queued: queue.length,
+    docs: queue.filter((doc) => doc.kind === 'doc').length,
+    sheets: queue.filter((doc) => doc.kind === 'sheet').length,
+    unknownKind: queue.filter((doc) => doc.kind === 'unknown').length,
+  };
+}
+
+/** Pure: builds `exporter-manifest.json` (PLAN.md 3.3) from the phase 1 results. */
+export function buildExporterManifest(input: ExporterManifestInput): ExporterManifest {
+  const queue = input.docsQueue.queue;
   return {
     exporterManifestVersion: 1,
     tool: { name: 'proton-drive-exporter', version: input.toolVersion },
     createdAt: input.createdAt.toISOString(),
-    cli: {
-      path: input.cliPath,
-      checksumVerified: input.checksum?.verified ?? false,
-      pinnedVersion: input.checksum?.version ?? null,
-      pinnedTarget: input.checksum?.target ?? null,
-      cliVersion: input.version?.cliVersion ?? null,
-      sdkVersion: input.version?.sdkVersion ?? null,
-      versionOutput: input.version?.raw ?? null,
-    },
-    phase1: {
-      status: clean ? 'completed' : 'completed-with-errors',
-      takeoutExitCode: exitCode,
-      startedAt: runManifest.startedAt,
-      finishedAt: runManifest.finishedAt,
-      cliVersion: runManifest.cliVersion,
-      sdkVersion: runManifest.sdkVersion ?? null,
-      included: [...runManifest.included],
-      sections,
-      missingSectionManifests: missing,
-      totals,
-    },
+    cli:
+      input.cliPath === null
+        ? null
+        : {
+            path: input.cliPath,
+            checksumVerified: input.checksum?.verified ?? false,
+            pinnedVersion: input.checksum?.version ?? null,
+            pinnedTarget: input.checksum?.target ?? null,
+            cliVersion: input.version?.cliVersion ?? null,
+            sdkVersion: input.version?.sdkVersion ?? null,
+            versionOutput: input.version?.raw ?? null,
+          },
+    phase1:
+      input.takeout === null || input.sectionManifests === null
+        ? null
+        : phase1Of(input.takeout, input.sectionManifests),
+    sharedWithMe: null,
+    trash: null,
     phase2: {
       status: 'pending',
-      queued: queue.length,
-      docs: queue.filter((doc) => doc.kind === 'doc').length,
-      sheets: queue.filter((doc) => doc.kind === 'sheet').length,
-      unknownKind: queue.filter((doc) => doc.kind === 'unknown').length,
+      ...queueStats(queue),
       invalidUids: input.docsQueue.invalid.length,
       queue: [...queue],
       report: null,
     },
   };
+}
+
+/** Copy of `manifest` with `extra` appended to the phase 2 queue (uids already queued are skipped). */
+export function withMoreQueued(
+  manifest: Readonly<ExporterManifest>,
+  extra: readonly QueuedDocument[],
+): ExporterManifest {
+  const seen = new Set(manifest.phase2.queue.map((doc) => doc.uid));
+  const queue = [...manifest.phase2.queue];
+  for (const doc of extra) {
+    if (seen.has(doc.uid)) continue;
+    seen.add(doc.uid);
+    queue.push(doc);
+  }
+  return { ...manifest, phase2: { ...manifest.phase2, ...queueStats(queue), queue } };
 }
 
 /** Status of a finished phase 2 run. Pure. */
@@ -192,7 +240,18 @@ export const StoredExporterManifestSchema = z.looseObject({
 });
 
 export class ExporterManifestReadError extends Error {
-  override readonly name = 'ExporterManifestReadError';
+  override readonly name: string = 'ExporterManifestReadError';
+}
+
+/** No exporter-manifest.json at all (as opposed to an unreadable one). */
+export class ExporterManifestMissingError extends ExporterManifestReadError {
+  override readonly name = 'ExporterManifestMissingError';
+  constructor(code: string) {
+    super(
+      `--only-docs needs ${EXPORTER_MANIFEST_FILE} or ${DRY_RUN_FILE} from an earlier run in the ` +
+        `output folder (${code}). Run phase 1 or a dry run first, or pass the right --out.`,
+    );
+  }
 }
 
 /** Reads and validates `<outDir>/exporter-manifest.json` for `--only-docs`. */
@@ -203,6 +262,7 @@ export async function readExporterManifest(outDir: string): Promise<ExporterMani
     raw = await readFile(file, 'utf8');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'error';
+    if (code === 'ENOENT') throw new ExporterManifestMissingError(code);
     throw new ExporterManifestReadError(
       `--only-docs needs ${EXPORTER_MANIFEST_FILE} from an earlier run in the output folder (${code}). ` +
         'Run phase 1 first (without --only-docs) or pass the right --out.',
@@ -233,4 +293,61 @@ export async function writeExporterManifest(
   const file = path.join(outDir, EXPORTER_MANIFEST_FILE);
   await writeJsonAtomic(file, manifest);
   return file;
+}
+
+export const StoredDryRunSchema = z.looseObject({
+  dryRunVersion: z.literal(1),
+  queue: z.array(QueuedDocumentSchema),
+});
+
+export interface QueueSource {
+  manifest: ExporterManifest;
+  /** File the queue was read from, relative to the output folder. */
+  source: typeof EXPORTER_MANIFEST_FILE | typeof DRY_RUN_FILE;
+}
+
+/**
+ * `--only-docs`: the queue from `exporter-manifest.json`, or, when that file does not exist, from
+ * the Docs/Sheets list of `dry-run.json` (a manifest without phase 1 is then started).
+ */
+export async function readQueueSource(
+  outDir: string,
+  toolVersion: string,
+  createdAt: Date,
+): Promise<QueueSource> {
+  try {
+    return { manifest: await readExporterManifest(outDir), source: EXPORTER_MANIFEST_FILE };
+  } catch (error) {
+    if (!(error instanceof ExporterManifestMissingError)) throw error;
+    let raw: string;
+    try {
+      raw = await readFile(path.join(outDir, DRY_RUN_FILE), 'utf8');
+    } catch {
+      throw error;
+    }
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      throw new ExporterManifestReadError(`${DRY_RUN_FILE} is not valid JSON`);
+    }
+    const parsed = StoredDryRunSchema.safeParse(json);
+    if (!parsed.success) {
+      throw new ExporterManifestReadError(
+        `${DRY_RUN_FILE} is not a dry run this version understands: ` +
+          z.prettifyError(parsed.error),
+      );
+    }
+    const manifest = buildExporterManifest({
+      toolVersion,
+      createdAt,
+      cliPath: null,
+      checksum: null,
+      version: null,
+      takeout: null,
+      sectionManifests: null,
+      docsQueue: { queue: parsed.data.queue, invalid: [] },
+    });
+    return { manifest, source: DRY_RUN_FILE };
+  }
 }

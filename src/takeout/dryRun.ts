@@ -1,36 +1,17 @@
 import type { Section } from '../config.js';
-import type { RunProtonCli } from '../preflight/probes.js';
 import { NodeEntitySchema, splitNodeUid } from '../protonCli/manifest.js';
-import { parseStreamedJsonArray, runProtonCli } from '../protonCli/spawn.js';
-import { sleep as defaultSleep, type Sleep } from '../util/sleep.js';
-import { CLI_CALL_DELAY_MS, kindFromMediaType, type QueuedDocument } from './docsQueue.js';
-
-/** Lists the direct children of a remote path. Returns the raw JSON elements. */
-export type ListChildren = (remotePath: string) => Promise<unknown[]>;
-
-export class ListError extends Error {
-  override readonly name = 'ListError';
-  readonly code: number | null;
-  constructor(code: number | null) {
-    // The remote path is not included: it can contain private folder names.
-    super(`"proton-drive filesystem list" failed with exit code ${String(code)}`);
-    this.code = code;
-  }
-}
-
-/** Default lister: `proton-drive filesystem list <path> --json`. */
-export function createCliLister(binary: string, run: RunProtonCli = runProtonCli): ListChildren {
-  return async (remotePath) => {
-    const result = await run(binary, ['filesystem', 'list', remotePath], {
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (result.code !== 0) throw new ListError(result.code);
-    return parseStreamedJsonArray(result.stdout);
-  };
-}
+import type { WalkProgress } from '../tui/progress.js';
+import type { Sleep } from '../util/sleep.js';
+import { kindFromMediaType, type QueuedDocument } from './docsQueue.js';
+import { nodeSize, pacedLister, type ListChildren, type ResolveUid } from './listing.js';
+import { enumerateSharedWithMe, type FoundCounter } from './sharedWithMe.js';
 
 /** Sections the dry run walks. Others are reported as not enumerated. */
-export const DRY_RUN_SECTIONS = ['my-files', 'devices'] as const satisfies readonly Section[];
+export const DRY_RUN_SECTIONS = [
+  'my-files',
+  'devices',
+  'shared-with-me',
+] as const satisfies readonly Section[];
 export type DryRunSection = (typeof DRY_RUN_SECTIONS)[number];
 
 export interface DryRunSectionSummary {
@@ -54,13 +35,21 @@ export interface DryRunSectionSummary {
   listingErrors: number;
   /** Devices with the same name as an earlier one (the CLI resolves names, first match wins). */
   duplicateDeviceNames: number;
+  /** Folders deeper than `--max-depth`: counted, not listed (their content is not counted). */
+  foldersNotListed: number;
+  /** Shared roots (shared-with-me only). */
+  sharedRoots: number;
+  /** Shared roots the CLI cannot address: manual download needed (shared-with-me only). */
+  manualRoots: number;
 }
 
 export interface DryRunReport {
   dryRunVersion: 1;
   sections: DryRunSectionSummary[];
-  /** Selected sections the dry run does not enumerate (photos, revisions, M3 sections). */
+  /** Selected sections the dry run does not enumerate (photos, revisions, trash). */
   notEnumerated: Section[];
+  /** `--max-depth`, or null when unlimited. */
+  maxDepth: number | null;
   totals: {
     files: number;
     folders: number;
@@ -71,29 +60,6 @@ export interface DryRunReport {
     listCalls: number;
   };
   queue: QueuedDocument[];
-}
-
-/**
- * Size of a file node, if the output carries one. UNVERIFIED (the SDK NodeEntity has
- * `activeRevision.claimedSize` / `storageSize` and `totalStorageSize`; which ones the CLI prints is
- * not confirmed): the first finite non-negative number among those, then `size`, is used.
- */
-export function nodeSize(raw: unknown): number | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const record = raw as Record<string, unknown>;
-  const revision =
-    typeof record.activeRevision === 'object' && record.activeRevision !== null
-      ? (record.activeRevision as Record<string, unknown>)
-      : {};
-  for (const value of [
-    revision.claimedSize,
-    revision.storageSize,
-    record.totalStorageSize,
-    record.size,
-  ]) {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
-  }
-  return undefined;
 }
 
 /** A name usable as one path segment for `filesystem list`. */
@@ -118,8 +84,12 @@ export interface WalkOptions {
   sleep?: Sleep;
   /** Pause between consecutive list calls. Default 200 ms. */
   delayMs?: number;
-  /** Called after every list call with the number of calls so far. */
-  onProgress?: (listCalls: number) => void;
+  /** Called after every list call with the running totals. */
+  onProgress?: (progress: WalkProgress) => void;
+  /** Folder depth still listed below a section root (root = 0). Default unlimited. */
+  maxDepth?: number;
+  /** Used for shared roots with duplicate names (`filesystem info`). Optional. */
+  resolveUid?: ResolveUid;
 }
 
 function emptySummary(section: DryRunSection): DryRunSectionSummary {
@@ -136,37 +106,39 @@ function emptySummary(section: DryRunSection): DryRunSectionSummary {
     invalidEntries: 0,
     listingErrors: 0,
     duplicateDeviceNames: 0,
+    foldersNotListed: 0,
+    sharedRoots: 0,
+    manualRoots: 0,
   };
 }
 
 interface PendingFolder {
   remotePath: string;
   relativePath: string;
+  depth: number;
 }
 
 /**
- * Dry run (PLAN.md 3.0 and 12): walks `/my-files` and `/devices/<device>` with
- * `filesystem list --json`, counting files, folders and bytes and queueing Docs/Sheets by
- * `mediaType`. Nothing is downloaded. One traversal per run, strictly sequential (one list call
- * in flight), with `delayMs` between calls.
+ * Dry run (PLAN.md 3.0 and 12): walks `/my-files`, `/devices/<device>` and (when selected)
+ * `/shared-with-me` with `filesystem list --json`, counting files, folders and bytes and queueing
+ * Docs/Sheets by `mediaType`. Nothing is downloaded. One traversal per run, strictly sequential
+ * (one list call in flight), with `delayMs` between calls. `maxDepth` stops descending below
+ * that folder depth (a section root or device root is depth 0).
  */
 export async function walkDrive(
   include: readonly Section[],
   list: ListChildren,
   options: WalkOptions = {},
 ): Promise<DryRunReport> {
-  const pause = options.sleep ?? defaultSleep;
-  const delayMs = options.delayMs ?? CLI_CALL_DELAY_MS;
-  let listCalls = 0;
-  const listPaced = async (remotePath: string): Promise<unknown[]> => {
-    if (listCalls > 0) await pause(delayMs);
-    listCalls += 1;
-    try {
-      return await list(remotePath);
-    } finally {
-      options.onProgress?.(listCalls);
-    }
-  };
+  const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY;
+  const found: FoundCounter = { files: 0, docs: 0, sheets: 0 };
+  const lister = pacedLister(list, {
+    ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+    ...(options.delayMs !== undefined ? { delayMs: options.delayMs } : {}),
+  });
+  /** After each listing has been counted (or has failed). */
+  const report = () => options.onProgress?.({ listCalls: lister.calls, ...found });
+  const listPaced = lister.list;
 
   const queue: QueuedDocument[] = [];
   const sections: DryRunSectionSummary[] = [];
@@ -184,6 +156,7 @@ export async function walkDrive(
         children = await listPaced(folder.remotePath);
       } catch {
         summary.listingErrors += 1;
+        report();
         continue;
       }
       const subfolders: PendingFolder[] = [];
@@ -209,8 +182,13 @@ export async function walkDrive(
             summary.invalidEntries += 1;
             continue;
           }
-          if (kind === 'doc') summary.docs += 1;
-          else summary.sheets += 1;
+          if (kind === 'doc') {
+            summary.docs += 1;
+            found.docs += 1;
+          } else {
+            summary.sheets += 1;
+            found.sheets += 1;
+          }
           queue.push({
             uid: node.uid,
             ...ids,
@@ -221,9 +199,18 @@ export async function walkDrive(
           });
         } else if (node.type.toLowerCase() === 'folder') {
           summary.folders += 1;
-          subfolders.push({ remotePath: `${folder.remotePath}/${name}`, relativePath });
+          if (folder.depth + 1 > maxDepth) {
+            summary.foldersNotListed += 1;
+            continue;
+          }
+          subfolders.push({
+            remotePath: `${folder.remotePath}/${name}`,
+            relativePath,
+            depth: folder.depth + 1,
+          });
         } else {
           summary.files += 1;
+          found.files += 1;
           const size = nodeSize(raw);
           if (size !== undefined) {
             summary.bytes += size;
@@ -233,12 +220,13 @@ export async function walkDrive(
       }
       // Depth-first, children in listing order.
       stack.push(...subfolders.reverse());
+      report();
     }
   };
 
   if (include.includes('my-files')) {
     const summary = emptySummary('my-files');
-    await walkFolders(summary, [{ remotePath: '/my-files', relativePath: '' }]);
+    await walkFolders(summary, [{ remotePath: '/my-files', relativePath: '', depth: 0 }]);
     sections.push(summary);
   }
 
@@ -250,6 +238,7 @@ export async function walkDrive(
     } catch {
       summary.listingErrors += 1;
     }
+    report();
     const seen = new Set<string>();
     const roots: PendingFolder[] = [];
     for (const device of devices) {
@@ -263,10 +252,40 @@ export async function walkDrive(
         continue;
       }
       seen.add(name);
-      roots.push({ remotePath: `/devices/${name}`, relativePath: name });
+      roots.push({ remotePath: `/devices/${name}`, relativePath: name, depth: 0 });
     }
     summary.devices = roots.length;
     await walkFolders(summary, roots);
+    sections.push(summary);
+  }
+
+  if (include.includes('shared-with-me')) {
+    const summary = emptySummary('shared-with-me');
+    const shared = await enumerateSharedWithMe({
+      list: listPaced,
+      found,
+      onListed: report,
+      ...(options.maxDepth !== undefined ? { maxDepth: options.maxDepth } : {}),
+      ...(options.resolveUid !== undefined ? { resolveUid: options.resolveUid } : {}),
+    });
+    const { counts } = shared;
+    summary.files = counts.files;
+    summary.folders = counts.folders;
+    summary.docs = counts.docs;
+    summary.sheets = counts.sheets;
+    summary.unreadableNames = counts.unreadableNames;
+    summary.invalidEntries = counts.invalidEntries;
+    summary.listingErrors = counts.listingErrors;
+    summary.foldersNotListed = counts.foldersNotListed;
+    summary.sharedRoots = shared.roots.length;
+    summary.manualRoots = shared.roots.filter((root) => root.download.status === 'manual').length;
+    for (const item of shared.items) {
+      if (item.size !== undefined) {
+        summary.bytes += item.size;
+        summary.filesWithSize += 1;
+      }
+    }
+    queue.push(...shared.queue);
     sections.push(summary);
   }
 
@@ -286,7 +305,8 @@ export async function walkDrive(
     notEnumerated: include.filter(
       (section) => !(DRY_RUN_SECTIONS as readonly string[]).includes(section),
     ),
-    totals: { ...totals, listCalls },
+    maxDepth: options.maxDepth ?? null,
+    totals: { ...totals, listCalls: lister.calls },
     queue,
   };
 }
