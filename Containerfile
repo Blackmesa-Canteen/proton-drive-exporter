@@ -1,14 +1,14 @@
 # proton-drive-exporter container image. Works with `podman build` and `docker build`.
 # See docs/container.md for how it is used and why it is built this way.
 
-# Base image: node:26-bookworm-slim, pinned to its multi-arch index digest (Node 26.14.0 when
+# Base image: node:26-trixie-slim, pinned to its multi-arch index digest (Node 26.14.0 when
 # checked on 2026-12-08). Dependabot or a manual `podman pull` + `podman image inspect` refreshes
 # it; most OS-package CVEs reported by image scanners are fixed only by such a refresh.
 
 # ---------------------------------------------------------------------------------------------
 # Build: compile TypeScript, then install production dependencies only into a clean folder.
 # ---------------------------------------------------------------------------------------------
-FROM docker.io/library/node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build
+FROM docker.io/library/node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
 ENV CI=true
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -28,7 +28,7 @@ RUN cp /src/package.json /src/pnpm-lock.yaml /src/pnpm-workspace.yaml ./ \
 # Runtime: Node, Playwright Chromium, a virtual display with a web viewer, gpg + pass for the
 # official CLI's session, and the official CLI itself (checksum-verified).
 # ---------------------------------------------------------------------------------------------
-FROM docker.io/library/node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime
+FROM docker.io/library/node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS runtime
 
 # The publishing workflow passes the version; keep this default equal to the newest key in
 # cli-checksums.json.

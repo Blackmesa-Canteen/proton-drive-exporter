@@ -187,7 +187,7 @@ are needed.
 
 ## The image
 
-- Base: `node:26-bookworm-slim`, pinned by digest. Multi-stage: TypeScript is compiled in the build
+- Base: `node:26-trixie-slim`, pinned by digest. Multi-stage: TypeScript is compiled in the build
   stage; the runtime stage gets only production dependencies.
 - Playwright's Chromium (and its headless shell for `--headless`) at the version pinned in
   `package.json`, in `/opt/ms-playwright`.
