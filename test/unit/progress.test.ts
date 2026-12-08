@@ -115,7 +115,8 @@ describe('progress lines', () => {
     expect(formatDownloadProgress({ bytes: 2048, bytesPerSecond: 1024 })).toBe(
       '2.0 KiB on disk so far, 1.0 KiB/s',
     );
-    expect(formatDownloadProgress({ bytes: 5, totalBytes: 4 })).toBe('5 B of 4 B on disk (100 %)');
+    // Never more on disk than the total.
+    expect(formatDownloadProgress({ bytes: 5, totalBytes: 4 })).toBe('4 B of 4 B on disk (100 %)');
   });
 
   it('verify: files checked and bytes hashed, with the share when the total is known', () => {

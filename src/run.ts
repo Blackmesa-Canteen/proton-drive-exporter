@@ -92,6 +92,7 @@ import {
   readSectionManifests,
   runTakeout,
   scopeComplete,
+  scopeExpectedFiles,
   scopedDryRun,
   scopedSectionCounts,
   sharedComplete,
@@ -486,8 +487,12 @@ function startDownloadProgress(
   roots: readonly string[],
   totalBytes: number | undefined,
   prefix: () => string,
+  files?: readonly string[],
 ): { relay: (chunk: string) => void; stop: () => void } {
-  const meter = new DownloadMeter(roots, { clock: ctx.clock });
+  const meter = new DownloadMeter(roots, {
+    clock: ctx.clock,
+    ...(files !== undefined ? { files } : {}),
+  });
   let stopped = false;
   let cliLine: string | undefined;
   const render = () => {
@@ -803,6 +808,8 @@ async function scopedStage(
           roots,
           sizeKnown ? totals.bytes : undefined,
           () => prefix,
+          // Only the files being downloaded, not earlier exports or manifests beside them.
+          scopeExpectedFiles(config.outDir, enumeration),
         );
         try {
           return await downloadScope(binary, config.outDir, enumeration, {

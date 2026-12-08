@@ -23,6 +23,7 @@ import {
   filterQueueByScope,
   mergeSectionManifest,
   scopeComplete,
+  scopeExpectedFiles,
   scopeLocalPrefix,
   scopedDryRun,
   scopedSectionCounts,
@@ -285,6 +286,12 @@ describe('enumerateScope (real-shaped fixtures, stubbed CLI)', () => {
     ]);
     expect(target?.content.counts).toMatchObject({ files: 3, folders: 7, docs: 1, sheets: 1 });
     expect(result).toMatchObject({ listCalls: 8, infoCalls: 1 });
+    // The download progress sums only these files.
+    expect(scopeExpectedFiles('/out', result)).toEqual([
+      path.join('/out', 'my-files', 'pde-test', 'README.txt'),
+      path.join('/out', 'my-files', 'pde-test', 'office', 'export-test.docx'),
+      path.join('/out', 'my-files', 'pde-test', 'office', 'export-test.xlsx'),
+    ]);
   });
 
   it('a Doc given directly goes to the queue, a file is one item, nothing walked', async () => {

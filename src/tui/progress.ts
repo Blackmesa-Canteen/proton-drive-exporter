@@ -155,8 +155,10 @@ export function formatDownloadProgress(progress: Readonly<DownloadProgress>): st
   const { bytes, totalBytes, bytesPerSecond } = progress;
   const parts: string[] = [];
   if (totalBytes !== undefined && totalBytes > 0) {
-    const percent = Math.min(100, Math.floor((bytes / totalBytes) * 100));
-    parts.push(`${formatBytes(bytes)} of ${formatBytes(totalBytes)} on disk (${percent} %)`);
+    // Never more than the total (files that changed size since the listing, rounding).
+    const shown = Math.min(bytes, totalBytes);
+    const percent = Math.min(100, Math.floor((shown / totalBytes) * 100));
+    parts.push(`${formatBytes(shown)} of ${formatBytes(totalBytes)} on disk (${percent} %)`);
   } else {
     parts.push(`${formatBytes(bytes)} on disk so far`);
   }

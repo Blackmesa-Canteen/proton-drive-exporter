@@ -38,7 +38,7 @@ import {
 import { checkSharedSizes, type SharedEnumeration } from '../../src/takeout/sharedWithMe.js';
 import { checkDownloadedSizes } from '../../src/takeout/sizeCheck.js';
 import { ASCII_SYMBOLS } from '../../src/tui/symbols.js';
-import { DownloadMeter, measureTree } from '../../src/util/diskUsage.js';
+import { DownloadMeter, measureFiles, measureTree } from '../../src/util/diskUsage.js';
 
 const REAL = fileURLToPath(new URL('../fixtures/real', import.meta.url));
 const real = (file: string) => readFileSync(path.join(REAL, file), 'utf8');
@@ -598,5 +598,17 @@ describe('download progress: bytes on disk', () => {
     expect(await capped.sample()).toBeNull();
     expect(capped.disabled).toBe(true);
     expect(capped.last).toBeNull();
+  });
+
+  it('with the expected files, earlier exports and manifests in the folder do not count', async () => {
+    await mkdir(path.join(tmp, 'a'), { recursive: true });
+    await writeFile(path.join(tmp, 'a', 'expected'), '12345');
+    await writeFile(path.join(tmp, 'a', 'Doc.docx'), Buffer.alloc(100));
+    await writeFile(path.join(tmp, 'a', 'Doc.docx.manifest.json'), '{}');
+    const files = [path.join(tmp, 'a', 'expected'), path.join(tmp, 'a', 'not-yet')];
+    expect(await measureFiles(files)).toEqual({ bytes: 5, files: 1, capped: false });
+    expect((await measureFiles(files, 1)).capped).toBe(true);
+    const meter = new DownloadMeter([path.join(tmp, 'a')], { files });
+    expect(await meter.sample()).toEqual({ bytes: 5, bytesPerSecond: undefined });
   });
 });

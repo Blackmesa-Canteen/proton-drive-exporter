@@ -558,6 +558,20 @@ export function scopeDownloadTotals(enumeration: Readonly<ScopedEnumeration>): {
   return totals;
 }
 
+/**
+ * The local files a scoped download is expected to write (the items of every downloadable
+ * target, where `checkScopeSizes` looks for them). The download progress sums only these, so
+ * earlier Docs/Sheets exports and manifests in the same folders do not count. Pure.
+ */
+export function scopeExpectedFiles(
+  outDir: string,
+  enumeration: Readonly<ScopedEnumeration>,
+): string[] {
+  return downloadableTargets(enumeration).flatMap((target) =>
+    target.content.items.map((item) => path.join(outDir, target.section, ...item.path.split('/'))),
+  );
+}
+
 /** `--json` makes download print its transfer summary on stdout (shape unverified). */
 function parseCliSummary(stdout: string): unknown {
   const text = stdout.trim();

@@ -62,6 +62,30 @@ export async function measureTree(
   return result;
 }
 
+/**
+ * Sum of the sizes of exactly these files (missing ones count as empty, nothing else in their
+ * folders counts: earlier Docs/Sheets exports and manifests are not part of a download). Stops
+ * (capped) when there are more than `maxFiles`.
+ */
+export async function measureFiles(
+  files: readonly string[],
+  maxFiles: number = DISK_WALK_MAX_FILES,
+): Promise<TreeSize> {
+  if (files.length > maxFiles) return { bytes: 0, files: 0, capped: true };
+  const result: TreeSize = { bytes: 0, files: 0, capped: false };
+  for (const file of files) {
+    try {
+      const info = await lstat(file);
+      if (!info.isFile()) continue;
+      result.files += 1;
+      result.bytes += info.size;
+    } catch {
+      // Not downloaded yet.
+    }
+  }
+  return result;
+}
+
 export interface DiskSample {
   bytes: number;
   bytesPerSecond: number | undefined;
@@ -72,6 +96,12 @@ export interface DownloadMeterOptions {
   maxFiles?: number;
   measure?: typeof measureTree;
   windowMs?: number;
+  /**
+   * The files the download is expected to write: only these are summed (`measureFiles`), so files
+   * already in the folders that the download does not write never count. Default: everything
+   * below the roots.
+   */
+  files?: readonly string[];
 }
 
 /**
@@ -93,7 +123,10 @@ export class DownloadMeter {
     this.#roots = roots;
     this.#clock = options.clock ?? Date.now;
     this.#maxFiles = options.maxFiles ?? DISK_WALK_MAX_FILES;
-    this.#measure = options.measure ?? measureTree;
+    const files = options.files;
+    this.#measure =
+      options.measure ??
+      (files !== undefined ? (_roots, maxFiles) => measureFiles(files, maxFiles) : measureTree);
     this.#rates = new RateWindow(options.windowMs);
   }
 
