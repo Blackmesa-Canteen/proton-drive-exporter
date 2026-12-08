@@ -18,7 +18,7 @@ set -euo pipefail
 
 # The release this script belongs to. It must equal "version" in package.json (CI and the release
 # workflow check this), so a downloaded script always runs the image built from the same tag.
-readonly PDE_VERSION=0.0.0
+readonly PDE_VERSION=0.1.0
 readonly IMAGE_REPO=ghcr.io/blackmesa-canteen/proton-drive-exporter
 readonly VIEWER_ROOT='http://127.0.0.1:6080/vnc.html'
 readonly VIEWER_FLAG='http://127.0.0.1:6080/open.flag'

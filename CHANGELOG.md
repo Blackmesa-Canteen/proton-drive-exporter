@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.0] - 2026-12-08
+
 ### Added
 
 - Project scaffold: TypeScript (strict, ESM), pnpm, ESLint, Prettier, Vitest.
@@ -195,3 +199,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Ctrl-C during phase 2 left `exporter-manifest.json` from the previous run. Phase 2 now records
   `aborted` ("interrupted by the user") with the documents finished so far and exits with code
   130, also when the interactive spinner turns Ctrl-C into an exit of its own.
+
+[Unreleased]: https://github.com/Blackmesa-Canteen/proton-drive-exporter/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases/tag/v0.1.0
