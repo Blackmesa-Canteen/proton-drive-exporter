@@ -80,6 +80,7 @@ describe('walkDrive', () => {
         relativePath: 'Budget 2026',
         originalName: 'Budget 2026',
         kind: 'sheet',
+        modifiedAt: '2026-12-07T02:19:00.000Z',
       },
       {
         uid: 'fakeVolume0001==~fakeLink0003==',
@@ -89,6 +90,7 @@ describe('walkDrive', () => {
         relativePath: 'Notes/Meeting notes',
         originalName: 'Meeting notes',
         kind: 'doc',
+        modifiedAt: '2026-12-07T02:19:00.000Z',
       },
       {
         uid: 'fakeVolume0002==~fakeLink0101==',
@@ -98,6 +100,7 @@ describe('walkDrive', () => {
         relativePath: 'Laptop/Projects/Roadmap',
         originalName: 'Roadmap',
         kind: 'doc',
+        modifiedAt: '2026-12-07T02:19:00.000Z',
       },
     ]);
   });

@@ -101,9 +101,9 @@ describe('collectDocsQueue', () => {
   }
 
   it('queues every Docs/Sheets skipped item, resolving kinds one at a time', async () => {
-    const kinds: Record<string, 'doc' | 'sheet'> = {
+    const kinds: Record<string, 'doc' | 'sheet' | { kind: 'sheet'; modifiedAt: string }> = {
       '/my-files/Notes/Meeting notes': 'doc',
-      '/my-files/Budget 2026': 'sheet',
+      '/my-files/Budget 2026': { kind: 'sheet', modifiedAt: '2026-12-01T08:00:00.000Z' },
     };
     const resolveKind = vi.fn<KindResolver>((target) =>
       target.remotePath in kinds
@@ -136,6 +136,7 @@ describe('collectDocsQueue', () => {
         relativePath: 'Budget 2026',
         originalName: 'Budget 2026',
         kind: 'sheet',
+        modifiedAt: '2026-12-01T08:00:00.000Z',
       },
       {
         uid: 'fakeVolume0002==~fakeLink0101==',
@@ -197,12 +198,25 @@ describe('createInfoKindResolver', () => {
   const info = (fields: Record<string, unknown>) =>
     JSON.stringify({ ...REAL_INFO, type: 'file', folder: undefined, ...fields }, null, 2);
 
-  it('runs filesystem info and maps mediaType (real-shape output)', async () => {
-    const run = stubInfo(0, info({ uid: 'v~l', mediaType: 'application/vnd.proton.sheet' }));
-    await expect(createInfoKindResolver('/bin/pd', run)(target)).resolves.toBe('sheet');
+  it('runs filesystem info and maps mediaType and modificationTime (real-shape output)', async () => {
+    const run = stubInfo(
+      0,
+      info({
+        uid: 'v~l',
+        mediaType: 'application/vnd.proton.sheet',
+        modificationTime: '2026-12-08T02:02:01.000Z',
+      }),
+    );
+    await expect(createInfoKindResolver('/bin/pd', run)(target)).resolves.toEqual({
+      kind: 'sheet',
+      modifiedAt: '2026-12-08T02:02:01.000Z',
+    });
     expect(run.argv).toEqual([['filesystem', 'info', '/my-files/Budget 2026']]);
     const doc = stubInfo(0, info({ uid: 'v~l', mediaType: 'application/vnd.proton.doc' }));
-    await expect(createInfoKindResolver('/bin/pd', doc)(target)).resolves.toBe('doc');
+    await expect(createInfoKindResolver('/bin/pd', doc)(target)).resolves.toEqual({
+      kind: 'doc',
+      modifiedAt: REAL_INFO.modificationTime,
+    });
   });
 
   it.each([
@@ -221,8 +235,15 @@ describe('createInfoKindResolver', () => {
       '{"node":{"uid":"v~l","mediaType":"application/vnd.proton.doc"}}',
     ],
   ])('gives unknown for %s', async (_label, code, stdout) => {
-    await expect(createInfoKindResolver('/bin/pd', stubInfo(code, stdout))(target)).resolves.toBe(
-      'unknown',
-    );
+    await expect(
+      createInfoKindResolver('/bin/pd', stubInfo(code, stdout))(target),
+    ).resolves.toMatchObject({ kind: 'unknown' });
+  });
+
+  it('gives no time when the path resolved to another node', async () => {
+    const other = stubInfo(0, info({ uid: 'v~other', mediaType: 'application/vnd.proton.doc' }));
+    await expect(createInfoKindResolver('/bin/pd', other)(target)).resolves.toEqual({
+      kind: 'unknown',
+    });
   });
 });

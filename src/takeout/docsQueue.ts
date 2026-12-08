@@ -25,6 +25,12 @@ export interface QueuedDocument {
   /** Decrypted name; empty when the CLI could not decrypt it. */
   originalName: string;
   kind: DocKind;
+  /**
+   * The node's `modificationTime` in Proton (ISO 8601) when the queue was built: from the listing
+   * (`--path`, shared-with-me, dry run) or from `filesystem info` (takeout). Absent when it could
+   * not be read; such an entry is never re-exported because of a change in Proton.
+   */
+  modifiedAt?: string | undefined;
 }
 
 /** Pause between consecutive CLI calls made while building the queue (docs/history/PLAN.md: human pace). */
@@ -85,39 +91,58 @@ export interface KindTarget {
   remotePath: string;
 }
 
-/** Decides whether a queued item is a Doc or a Sheet. Injectable so tests can stub it. */
-export type KindResolver = (target: KindTarget) => Promise<DocKind>;
-
-/**
- * Reads `uid` and `mediaType` from `filesystem info --json` output: one node object at the top
- * level (verified for folders with 0.9.0, see test/fixtures/real/). Throws on output that is not
- * such a node.
- */
-export function parseInfoOutput(stdout: string): { uid: string; mediaType?: string } {
-  const node = NodeEntitySchema.parse(JSON.parse(stdout.trim()));
-  return { uid: node.uid, ...(node.mediaType !== undefined ? { mediaType: node.mediaType } : {}) };
+/** What `filesystem info` told about a queued item. */
+export interface ResolvedNode {
+  kind: DocKind;
+  /** The node's `modificationTime`, when the path resolved to the queued node. */
+  modifiedAt?: string;
 }
 
 /**
- * Default resolver: `proton-drive filesystem info <remotePath> --json`, then `mediaType`.
- * Any failure, or a node whose uid differs from the queued one (the path resolved to something
- * else), gives `unknown`; phase 2 detects the kind from the editor instead.
+ * Decides whether a queued item is a Doc or a Sheet (and when it last changed, if known).
+ * Injectable so tests can stub it; a plain kind is accepted too.
+ */
+export type KindResolver = (target: KindTarget) => Promise<DocKind | ResolvedNode>;
+
+/**
+ * Reads `uid`, `mediaType` and `modificationTime` from `filesystem info --json` output: one node
+ * object at the top level (verified for folders and for a Proton Doc with 0.9.0, see
+ * test/fixtures/real/ and docs/facts.md). Throws on output that is not such a node.
+ */
+export function parseInfoOutput(stdout: string): {
+  uid: string;
+  mediaType?: string;
+  modificationTime: string;
+} {
+  const node = NodeEntitySchema.parse(JSON.parse(stdout.trim()));
+  return {
+    uid: node.uid,
+    ...(node.mediaType !== undefined ? { mediaType: node.mediaType } : {}),
+    modificationTime: node.modificationTime,
+  };
+}
+
+/**
+ * Default resolver: `proton-drive filesystem info <remotePath> --json`, then `mediaType` and
+ * `modificationTime`. Any failure, or a node whose uid differs from the queued one (the path
+ * resolved to something else), gives `unknown` without a time; phase 2 detects the kind from the
+ * editor instead.
  */
 export function createInfoKindResolver(
   binary: string,
   run: RunProtonCli = runProtonCli,
-): KindResolver {
+): (target: KindTarget) => Promise<ResolvedNode> {
   return async (target) => {
     try {
       const result = await run(binary, ['filesystem', 'info', target.remotePath], {
         signal: AbortSignal.timeout(60_000),
       });
-      if (result.code !== 0) return 'unknown';
+      if (result.code !== 0) return { kind: 'unknown' };
       const info = parseInfoOutput(result.stdout);
-      if (info.uid !== target.uid) return 'unknown';
-      return kindFromMediaType(info.mediaType);
+      if (info.uid !== target.uid) return { kind: 'unknown' };
+      return { kind: kindFromMediaType(info.mediaType), modifiedAt: info.modificationTime };
     } catch {
-      return 'unknown';
+      return { kind: 'unknown' };
     }
   };
 }
@@ -162,14 +187,15 @@ export async function collectDocsQueue(
       const relativePath = normaliseRelativePath(item.path);
       const originalName = item.originalName ?? '';
       const remotePath = remotePathFor(section, relativePath, originalName);
-      let kind: DocKind = 'unknown';
+      let resolved: ResolvedNode = { kind: 'unknown' };
       if (resolveKind !== undefined && remotePath !== null) {
         if (calls > 0) await pause(delayMs);
         calls += 1;
         try {
-          kind = await resolveKind({ uid: item.uid, section, remotePath });
+          const answer = await resolveKind({ uid: item.uid, section, remotePath });
+          resolved = typeof answer === 'string' ? { kind: answer } : answer;
         } catch {
-          kind = 'unknown';
+          resolved = { kind: 'unknown' };
         }
       }
       result.queue.push({
@@ -178,7 +204,8 @@ export async function collectDocsQueue(
         sectionPath: section,
         relativePath,
         originalName,
-        kind,
+        kind: resolved.kind,
+        ...(resolved.modifiedAt !== undefined ? { modifiedAt: resolved.modifiedAt } : {}),
       });
     }
   }

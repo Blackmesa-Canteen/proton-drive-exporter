@@ -10,6 +10,7 @@
 //   submenu=hover      (Sheet) File > Download opens its submenu on hover only (click ignored).
 //   menudelay=<ms>     (Sheet) time before the editor renders its menubar (default 200).
 //   title=<name>       document title; downloads are named "<title>.<ext>" like the real app.
+//   body=<text>        extra text in every download (a document edited in Proton).
 //   dialog=trashed     the uncloseable "<title> is in trash" modal; dialog=upsell: another modal.
 //   redirect=login     handled by the test server (302 to /account.proton.me/login).
 //   redirect=bounce    handled by the test server (302 to the SSO-hop page, back after 1 s);
@@ -90,6 +91,7 @@
   };
   if (statusMode === 'ready') showStatus('network-status-connecting', 'Connecting...');
 
+  const body = params.get('body') || '';
   const content = (format) => {
     if (format === 'docx' || format === 'xlsx' || format === 'odt') {
       return new Uint8Array([
@@ -97,7 +99,7 @@
         0x4b,
         0x03,
         0x04,
-        ...new TextEncoder().encode(`mock ${format} of ${title}`),
+        ...new TextEncoder().encode(`mock ${format} of ${title}${body}`),
       ]);
     }
     if (format === 'md') return `# ${title}\n\nMock content.\n`;

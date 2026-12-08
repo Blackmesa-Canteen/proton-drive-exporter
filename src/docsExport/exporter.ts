@@ -10,9 +10,13 @@ import {
   UnsafePathError,
   baseTargetPath,
   buildSidecar,
+  contentFingerprint,
+  discardDuplicateExport,
+  reexportResult,
+  type ExistingExport,
   ensureParentDir,
   errorScreenshotPath,
-  findExistingExport,
+  scanExistingExports,
   placeFile,
   sha256File,
   tempPathFor,
@@ -56,7 +60,12 @@ export type SkipReason =
   | 'blocked-by-dialog'
   | 'trashed'
   /** The menu entry is not offered (for example `download-odt` behind a feature flag). */
-  | 'format-unavailable';
+  | 'format-unavailable'
+  /**
+   * Exported again because Proton's `modificationTime` was newer, but byte-identical to the
+   * earlier export: the new copy was discarded and the earlier sidecar's time updated.
+   */
+  | 'content-unchanged';
 
 export type FormatOutcome =
   | {
@@ -66,6 +75,11 @@ export type FormatOutcome =
       file: string;
       bytes: number;
       sha256: string;
+      /**
+       * Set when this is a re-export: the document changed in Proton after this earlier, intact
+       * export (absolute path), which is kept.
+       */
+      previousFile?: string;
     }
   | { status: 'skipped'; format: ExportFormat | null; reason: SkipReason; file?: string }
   | {
@@ -573,6 +587,7 @@ async function downloadFormat(
   editorUrl: string,
   options: ExportDocumentOptions,
   tuning: ExportTuning,
+  previous: ExistingExport | undefined,
 ): Promise<FormatOutcome> {
   const base = baseTargetPath(options.outDir, doc, format);
   const choose = await prepareFormatClick(page, kind, format, tuning);
@@ -611,6 +626,28 @@ async function downloadFormat(
   }
   const bytes = (await stat(file)).size;
   const sha256 = await sha256File(file);
+  const fingerprint = await contentFingerprint(file);
+  const now = (options.now ?? (() => new Date()))();
+  const earlier =
+    previous === undefined
+      ? undefined
+      : (previous.sidecar.contentFingerprint ??
+        (await contentFingerprint(previous.file).catch(() => undefined)));
+  if (
+    previous !== undefined &&
+    earlier !== undefined &&
+    reexportResult(earlier, fingerprint) === 'duplicate'
+  ) {
+    // Only the times moved (Proton's, and the export time inside the file): no second copy; the
+    // earlier sidecar takes the new time.
+    await discardDuplicateExport(file, previous, doc.modifiedAt, now, earlier);
+    options.logger?.debug(
+      { uid: doc.uid, file: previous.file },
+      'content unchanged; duplicate removed',
+    );
+    return { status: 'skipped', format, reason: 'content-unchanged', file: previous.file };
+  }
+  const previousFile = previous?.file;
   await writeSidecar(
     file,
     buildSidecar({
@@ -619,13 +656,36 @@ async function downloadFormat(
       format,
       bytes,
       sha256,
-      exportedAt: (options.now ?? (() => new Date()))(),
+      exportedAt: now,
       editorUrl,
       toolVersion: options.toolVersion,
+      contentFingerprint: fingerprint,
     }),
   );
-  options.logger?.debug({ uid: doc.uid, file, bytes }, 'exported');
-  return { status: 'exported', format, file, bytes, sha256 };
+  options.logger?.debug(
+    { uid: doc.uid, file, bytes, reexport: previousFile !== undefined },
+    'exported',
+  );
+  return {
+    status: 'exported',
+    format,
+    file,
+    bytes,
+    sha256,
+    ...(previousFile !== undefined ? { previousFile } : {}),
+  };
+}
+
+export interface ResumeSplit {
+  /** Formats already exported and up to date: skipped with `already-exported`. */
+  done: FormatOutcome[];
+  /** Formats still to export. */
+  pending: ExportFormat[];
+  /**
+   * Pending formats whose earlier, intact export is older than the document in Proton
+   * (`resumeDecision`): format → that export (file and sidecar), which is kept.
+   */
+  outdated: Map<ExportFormat, ExistingExport>;
 }
 
 /** Formats of `kind` already exported (resume) and the ones still to do. */
@@ -633,15 +693,20 @@ export async function splitByResume(
   outDir: string,
   doc: QueuedDocument,
   formats: readonly ExportFormat[],
-): Promise<{ done: FormatOutcome[]; pending: ExportFormat[] }> {
+): Promise<ResumeSplit> {
   const done: FormatOutcome[] = [];
   const pending: ExportFormat[] = [];
+  const outdated = new Map<ExportFormat, ExistingExport>();
   for (const format of formats) {
-    const existing = await findExistingExport(outDir, doc, format);
-    if (existing === null) pending.push(format);
-    else done.push({ status: 'skipped', format, reason: 'already-exported', file: existing.file });
+    const scan = await scanExistingExports(outDir, doc, format);
+    if (scan.current !== null) {
+      done.push({ status: 'skipped', format, reason: 'already-exported', file: scan.current.file });
+      continue;
+    }
+    pending.push(format);
+    if (scan.outdated !== null) outdated.set(format, scan.outdated);
   }
-  return { done, pending };
+  return { done, pending, outdated };
 }
 
 function describeError(error: unknown): string {
@@ -655,7 +720,10 @@ function describeError(error: unknown): string {
  * dropdown) or allowlisted menu names (Sheet: File > Download in the editor iframe), no keyboard.
  *
  * - Resume: a format whose sidecar exists and whose file still matches its sha256 is skipped
- *   with `already-exported`.
+ *   with `already-exported`, unless the document changed in Proton after that export
+ *   (`resumeDecision`): then it is exported again beside it (collision suffix) and the outcome
+ *   carries `previousFile`. A re-export with the same size and SHA-256 as the earlier file is
+ *   removed again and skipped as `content-unchanged` (the earlier sidecar takes the new time).
  * - `unknown` kind: opened with `type=doc`, kind read from the header (`sheet-name-input` or
  *   `document-name-dropdown`, see `detectKind`), and reloaded with `type=sheet` if it is a Sheet
  *   (ASSUMPTION: a Sheet opened with `type=doc` still renders its header).
@@ -678,6 +746,7 @@ export async function exportDocument(
     outcomes: [],
   };
   let pending: ExportFormat[] | null = null;
+  let outdated = new Map<ExportFormat, ExistingExport>();
 
   const skipAll = async (reason: SkipReason) => {
     const screenshot = await writeScreenshot(page, options, doc.uid);
@@ -695,6 +764,7 @@ export async function exportDocument(
       result.outcomes.push(...split.done);
       if (split.pending.length === 0) return result;
       pending = split.pending;
+      outdated = split.outdated;
     } else {
       baseTargetPath(options.outDir, doc, 'docx');
     }
@@ -717,6 +787,7 @@ export async function exportDocument(
       result.outcomes.push(...split.done);
       if (split.pending.length === 0) return result;
       pending = split.pending;
+      outdated = split.outdated;
       for (const format of pending) baseTargetPath(options.outDir, doc, format);
       if (kind === 'sheet') {
         url = tuning.editorUrlFor(doc, 'sheet');
@@ -730,7 +801,9 @@ export async function exportDocument(
     try {
       while (remaining.length > 0) {
         const format = remaining[0] as ExportFormat;
-        result.outcomes.push(await downloadFormat(page, doc, kind, format, url, options, tuning));
+        result.outcomes.push(
+          await downloadFormat(page, doc, kind, format, url, options, tuning, outdated.get(format)),
+        );
         remaining.shift();
       }
     } catch (error) {

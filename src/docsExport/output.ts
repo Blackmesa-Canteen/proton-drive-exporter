@@ -1,6 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
@@ -40,6 +51,23 @@ export const SidecarSchema = z.object({
   /** Holds node IDs only, nothing secret. */
   editorUrl: z.string(),
   toolVersion: z.string(),
+  /**
+   * The document's `modificationTime` in Proton as queued for this export (ISO 8601). Absent when
+   * the queue did not know it (and in sidecars written before 0.1.0). Optional, so the sidecar
+   * version stays 1.
+   */
+  sourceModifiedAt: z.string().optional(),
+  /**
+   * When a later export because of a newer `modificationTime` gave byte-identical content: that
+   * duplicate was discarded and `sourceModifiedAt` moved to the newer time. Optional.
+   */
+  confirmedUnchangedAt: z.string().optional(),
+  /**
+   * `contentFingerprint` of the file at export time: what a later re-export is compared with to
+   * tell a real change from a new export time. Optional (absent in older sidecars; then it is
+   * computed from the file).
+   */
+  contentFingerprint: z.string().optional(),
 });
 export type Sidecar = z.infer<typeof SidecarSchema>;
 
@@ -227,22 +255,53 @@ export interface ExistingExport {
 }
 
 /**
- * Resume: the first candidate path whose sidecar names this uid and format and whose file still
- * has the recorded sha256. A sidecar whose file changed or vanished does not count.
+ * Resume rule for one intact earlier export (its file still matches the sidecar's SHA-256):
+ * `skip` when the queue entry has no `modifiedAt` (nothing to compare), or when the sidecar
+ * records a `sourceModifiedAt` that is not older than it; otherwise `changed` (the document
+ * changed in Proton after that export, or the export did not record when it was taken), and the
+ * document is exported again. An unreadable queue time counts as absent, an unreadable sidecar
+ * time as missing. Pure.
  */
-export async function findExistingExport(
+export function resumeDecision(
+  sourceModifiedAt: string | undefined,
+  queueModifiedAt: string | undefined,
+): 'skip' | 'changed' {
+  if (queueModifiedAt === undefined) return 'skip';
+  const queued = Date.parse(queueModifiedAt);
+  if (Number.isNaN(queued)) return 'skip';
+  if (sourceModifiedAt === undefined) return 'changed';
+  const recorded = Date.parse(sourceModifiedAt);
+  if (Number.isNaN(recorded)) return 'changed';
+  return recorded >= queued ? 'skip' : 'changed';
+}
+
+export interface ExportScan {
+  /** An intact export that is up to date (`resumeDecision` says skip): resume skips the format. */
+  current: ExistingExport | null;
+  /** The last intact export that is older than the document in Proton: it is exported again. */
+  outdated: ExistingExport | null;
+}
+
+/**
+ * Resume: walks the candidate paths (`name.ext`, `name-1.ext`, ...) up to the first free slot and
+ * looks at every sidecar that names this uid and format and whose file still has the recorded
+ * size and sha256 (a sidecar whose file changed or vanished does not count). The first such
+ * export that `resumeDecision` accepts is `current`; intact ones it rejects are `outdated`.
+ */
+export async function scanExistingExports(
   outDir: string,
-  doc: Pick<QueuedDocument, 'uid' | 'sectionPath' | 'relativePath'>,
+  doc: Pick<QueuedDocument, 'uid' | 'sectionPath' | 'relativePath' | 'modifiedAt'>,
   format: ExportFormat,
-): Promise<ExistingExport | null> {
+): Promise<ExportScan> {
   const base = baseTargetPath(outDir, doc, format);
+  let outdated: ExistingExport | null = null;
   for (const candidate of targetCandidates(base)) {
     const sidecarFile = sidecarPath(candidate);
     const fileExists = await exists(candidate);
     const sidecarExists = await exists(sidecarFile);
     if (!fileExists && !sidecarExists) {
       // A case variant took this slot (case-insensitive placement went on to the next suffix).
-      if (!(await existsAnyCase(candidate)) && !(await existsAnyCase(sidecarFile))) return null;
+      if (!(await existsAnyCase(candidate)) && !(await existsAnyCase(sidecarFile))) break;
       continue;
     }
     if (!fileExists || !sidecarExists) continue;
@@ -250,12 +309,177 @@ export async function findExistingExport(
     if (sidecar?.uid !== doc.uid || sidecar.format !== format) continue;
     try {
       if ((await stat(candidate)).size !== sidecar.bytes) continue;
-      if ((await sha256File(candidate)) === sidecar.sha256) return { file: candidate, sidecar };
+      if ((await sha256File(candidate)) !== sidecar.sha256) continue;
     } catch {
       continue;
     }
+    const found = { file: candidate, sidecar };
+    if (resumeDecision(sidecar.sourceModifiedAt, doc.modifiedAt) === 'skip') {
+      return { current: found, outdated };
+    }
+    outdated = found;
   }
-  return null;
+  return { current: null, outdated };
+}
+
+/** Zip entries that only carry metadata the editor rewrites on every export (dates, app). */
+export const FINGERPRINT_IGNORED_ENTRIES: ReadonlySet<string> = new Set([
+  'docProps/core.xml',
+  'docProps/app.xml',
+  // OpenDocument's counterpart (odt, ods): creation and modification dates, generator.
+  'meta.xml',
+]);
+
+const ZIP_LOCAL_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const EOCD_SIGNATURE = 0x06054b50;
+const CENTRAL_SIGNATURE = 0x02014b50;
+const EOCD_MIN = 22;
+const EOCD_MAX_COMMENT = 0xffff;
+
+export interface ZipEntry {
+  name: string;
+  crc32: number;
+  size: number;
+}
+
+/**
+ * The entries of a zip central directory (name, CRC-32, uncompressed size), read from the end of
+ * central directory record. `tail` is the end of the file (at least the EOCD with its comment);
+ * `readAt(offset, length)` reads the central directory. Returns null for anything that is not a
+ * plain (non-zip64) archive with a consistent directory. Nothing is decompressed.
+ */
+export async function readZipEntries(
+  fileSize: number,
+  tail: Buffer,
+  readAt: (offset: number, length: number) => Promise<Buffer>,
+): Promise<ZipEntry[] | null> {
+  let eocd = -1;
+  for (let i = tail.length - EOCD_MIN; i >= 0; i -= 1) {
+    if (tail.readUInt32LE(i) === EOCD_SIGNATURE) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const count = tail.readUInt16LE(eocd + 10);
+  const cdSize = tail.readUInt32LE(eocd + 12);
+  const cdOffset = tail.readUInt32LE(eocd + 16);
+  if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) return null;
+  if (cdOffset + cdSize > fileSize) return null;
+  const cd = await readAt(cdOffset, cdSize);
+  if (cd.length !== cdSize) return null;
+  const entries: ZipEntry[] = [];
+  let at = 0;
+  for (let n = 0; n < count; n += 1) {
+    if (at + 46 > cd.length || cd.readUInt32LE(at) !== CENTRAL_SIGNATURE) return null;
+    const crc32 = cd.readUInt32LE(at + 16);
+    const size = cd.readUInt32LE(at + 24);
+    const nameLength = cd.readUInt16LE(at + 28);
+    const extraLength = cd.readUInt16LE(at + 30);
+    const commentLength = cd.readUInt16LE(at + 32);
+    if (at + 46 + nameLength > cd.length) return null;
+    const name = cd.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+    entries.push({ name, crc32, size });
+    at += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+/** The fingerprint of a zip's entries, without `FINGERPRINT_IGNORED_ENTRIES`. Pure. */
+export function zipEntriesFingerprint(entries: readonly ZipEntry[]): string {
+  const lines = entries
+    .filter((entry) => !FINGERPRINT_IGNORED_ENTRIES.has(entry.name) && !entry.name.endsWith('/'))
+    .map((entry) => `${entry.name}\u0000${entry.crc32.toString(16)}\u0000${entry.size}`)
+    .sort();
+  return `zip-entries:${createHash('sha256').update(lines.join('\n')).digest('hex')}`;
+}
+
+/**
+ * What a re-export is compared with to tell a change in the document from a new export. The
+ * editor writes the export time into every export: as the timestamp of every zip entry and as
+ * `dcterms:created`/`dcterms:modified` in `docProps/core.xml` (verified 2026-12-08 on real docx and
+ * xlsx exports), so two exports of an unchanged document are never byte-identical. A zip
+ * container (detected by the `PK\x03\x04` magic, whatever the extension: docx, xlsx, odt, ods) is
+ * therefore fingerprinted by its central directory: the sorted (name, CRC-32, uncompressed size)
+ * of its entries, without the metadata entries in `FINGERPRINT_IGNORED_ENTRIES`. Entry
+ * timestamps are not part of it, and nothing is decompressed. Anything else (md, html, txt, csv,
+ * tsv, or a zip this reader does not understand, such as zip64) is fingerprinted by the SHA-256
+ * of its bytes.
+ */
+export async function contentFingerprint(file: string): Promise<string> {
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    const readAt = async (offset: number, length: number) => {
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      return buffer.subarray(0, bytesRead);
+    };
+    if (size >= ZIP_LOCAL_MAGIC.length + EOCD_MIN) {
+      const head = await readAt(0, ZIP_LOCAL_MAGIC.length);
+      if (head.equals(ZIP_LOCAL_MAGIC)) {
+        const tailLength = Math.min(size, EOCD_MIN + EOCD_MAX_COMMENT);
+        const entries = await readZipEntries(
+          size,
+          await readAt(size - tailLength, tailLength),
+          readAt,
+        );
+        if (entries !== null) return zipEntriesFingerprint(entries);
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  return `sha256:${await sha256File(file)}`;
+}
+
+/**
+ * After a re-export caused by a newer `modificationTime`: `duplicate` when the new file has the
+ * same `contentFingerprint` as the earlier export (the content did not change, only Proton's time,
+ * which opening a Doc in the editor may move, and the export time inside the file), `changed`
+ * otherwise. Pure.
+ */
+export function reexportResult(
+  previousFingerprint: string,
+  currentFingerprint: string,
+): 'duplicate' | 'changed' {
+  return previousFingerprint === currentFingerprint ? 'duplicate' : 'changed';
+}
+
+/**
+ * Cleanup after a `duplicate` re-export: removes `newFile`, the file this run has just placed
+ * (with a collision suffix, before its sidecar was written; never any other path), and rewrites
+ * the earlier export's sidecar with `sourceModifiedAt` = the newer time and
+ * `confirmedUnchangedAt` = `now`, so the next run skips it. Refuses to remove the earlier file
+ * itself.
+ */
+export async function discardDuplicateExport(
+  newFile: string,
+  previous: Readonly<ExistingExport>,
+  sourceModifiedAt: string | undefined,
+  now: Date,
+  fingerprint?: string,
+): Promise<string> {
+  if (path.resolve(newFile) === path.resolve(previous.file)) {
+    throw new UnsafePathError('the duplicate export and the earlier export are the same file');
+  }
+  await rm(newFile, { force: true });
+  const sidecar: Sidecar = {
+    ...previous.sidecar,
+    ...(sourceModifiedAt !== undefined ? { sourceModifiedAt } : {}),
+    confirmedUnchangedAt: now.toISOString(),
+    ...(fingerprint !== undefined ? { contentFingerprint: fingerprint } : {}),
+  };
+  return writeSidecar(previous.file, sidecar);
+}
+
+/** The up-to-date earlier export of this format (`scanExistingExports`), or null. */
+export async function findExistingExport(
+  outDir: string,
+  doc: Pick<QueuedDocument, 'uid' | 'sectionPath' | 'relativePath' | 'modifiedAt'>,
+  format: ExportFormat,
+): Promise<ExistingExport | null> {
+  return (await scanExistingExports(outDir, doc, format)).current;
 }
 
 /** Temporary download location in the target's folder, so the final rename stays atomic. */
@@ -295,7 +519,10 @@ export async function placeFile(temp: string, base: string): Promise<string> {
 }
 
 export interface SidecarInput {
-  doc: Pick<QueuedDocument, 'uid' | 'volumeId' | 'linkId' | 'sectionPath' | 'relativePath'>;
+  doc: Pick<
+    QueuedDocument,
+    'uid' | 'volumeId' | 'linkId' | 'sectionPath' | 'relativePath' | 'modifiedAt'
+  >;
   kind: EditorKind;
   format: ExportFormat;
   bytes: number;
@@ -303,6 +530,8 @@ export interface SidecarInput {
   exportedAt: Date;
   editorUrl: string;
   toolVersion: string;
+  /** `contentFingerprint` of the exported file, if computed. */
+  contentFingerprint?: string;
 }
 
 /** Pure: the sidecar object. */
@@ -321,6 +550,10 @@ export function buildSidecar(input: SidecarInput): Sidecar {
     exportedAt: input.exportedAt.toISOString(),
     editorUrl: input.editorUrl,
     toolVersion: input.toolVersion,
+    ...(input.doc.modifiedAt !== undefined ? { sourceModifiedAt: input.doc.modifiedAt } : {}),
+    ...(input.contentFingerprint !== undefined
+      ? { contentFingerprint: input.contentFingerprint }
+      : {}),
   };
 }
 

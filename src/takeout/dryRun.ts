@@ -210,6 +210,7 @@ export async function walkDrive(
             relativePath,
             originalName: name,
             kind,
+            modifiedAt: node.modificationTime,
           });
         } else if (node.type.toLowerCase() === 'folder') {
           summary.folders += 1;

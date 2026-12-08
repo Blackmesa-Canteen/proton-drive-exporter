@@ -12,7 +12,7 @@
  * suite is skipped with a message.
  */
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -529,6 +529,110 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
     await writeFile(path.join(outDir, 'my-files/Notes/Meeting notes.docx'), 'edited locally');
     const third = await runDocsExport(queue, config(), harness().deps);
     expect(third.exported.map((e) => e.file)).toEqual(['my-files/Notes/Meeting notes-1.docx']);
+  });
+
+  it('re-exports a document that changed in Proton (-1 suffix); an equal time skips', async () => {
+    variants.set('docA', { title: 'Meeting notes' });
+    const before = '2026-12-01T10:00:00.000Z';
+    const first = await runDocsExport(
+      [doc('docA', { relativePath: 'Notes/Meeting notes', modifiedAt: before })],
+      config(),
+      harness().deps,
+    );
+    expect(first.exported.map((e) => e.file)).toEqual(['my-files/Notes/Meeting notes.docx']);
+    const original = path.join(outDir, 'my-files/Notes/Meeting notes.docx');
+    const sidecar = SidecarSchema.parse(JSON.parse(await readFile(sidecarPath(original), 'utf8')));
+    expect(sidecar.sourceModifiedAt).toBe(before);
+
+    // Same modification time: skipped without opening the browser.
+    const same = harness();
+    const second = await runDocsExport(
+      [doc('docA', { relativePath: 'Notes/Meeting notes', modifiedAt: before })],
+      config(),
+      same.deps,
+    );
+    expect(second.exported).toEqual([]);
+    expect(second.skipped.map((s) => s.reason)).toEqual(['already-exported']);
+    expect(same.sessions).toBe(0);
+
+    // Newer in Proton and edited: exported again beside the earlier file, which is kept.
+    variants.set('docA', { title: 'Meeting notes', body: ' (edited)' });
+    const after = '2026-12-05T10:00:00.000Z';
+    const third = await runDocsExport(
+      [doc('docA', { relativePath: 'Notes/Meeting notes', modifiedAt: after })],
+      config(),
+      harness().deps,
+    );
+    expect(third.exported).toEqual([
+      expect.objectContaining({
+        file: 'my-files/Notes/Meeting notes-1.docx',
+        previousFile: 'my-files/Notes/Meeting notes.docx',
+      }),
+    ]);
+    expect(existsSync(original)).toBe(true);
+    const newer = SidecarSchema.parse(
+      JSON.parse(
+        await readFile(
+          sidecarPath(path.join(outDir, 'my-files/Notes/Meeting notes-1.docx')),
+          'utf8',
+        ),
+      ),
+    );
+    expect(newer.sourceModifiedAt).toBe(after);
+
+    // And with that time again: the new export is current, nothing to do.
+    const fourth = await runDocsExport(
+      [doc('docA', { relativePath: 'Notes/Meeting notes', modifiedAt: after })],
+      config(),
+      harness().deps,
+    );
+    expect(fourth.skipped).toEqual([
+      expect.objectContaining({
+        reason: 'already-exported',
+        file: 'my-files/Notes/Meeting notes-1.docx',
+      }),
+    ]);
+    expectReadOnly();
+  });
+
+  it('a newer time with identical content leaves one file and moves the sidecar time', async () => {
+    variants.set('docA', { title: 'Meeting notes' });
+    const queue = (modifiedAt: string) => [
+      doc('docA', { relativePath: 'Notes/Meeting notes', modifiedAt }),
+    ];
+    const first = await runDocsExport(queue('2026-12-01T10:00:00.000Z'), config(), harness().deps);
+    expect(first.exported).toHaveLength(1);
+    const folder = path.join(outDir, 'my-files/Notes');
+    const original = path.join(folder, 'Meeting notes.docx');
+    const before = await readFile(original);
+
+    // Opening the Doc may have moved Proton's time; the content is the same.
+    const later = '2026-12-08T02:29:24.000Z';
+    const second = await runDocsExport(queue(later), config(), harness().deps);
+    expect(second.exported).toEqual([]);
+    expect(second.skipped).toEqual([
+      {
+        uid: 'mockVolume==~docA==',
+        kind: 'doc',
+        format: 'docx',
+        reason: 'content-unchanged',
+        file: 'my-files/Notes/Meeting notes.docx',
+      },
+    ]);
+    expect((await readdir(folder)).sort()).toEqual([
+      'Meeting notes.docx',
+      'Meeting notes.docx.manifest.json',
+    ]);
+    expect(await readFile(original)).toEqual(before);
+    const sidecar = SidecarSchema.parse(JSON.parse(await readFile(sidecarPath(original), 'utf8')));
+    expect(sidecar.sourceModifiedAt).toBe(later);
+    expect(sidecar.confirmedUnchangedAt).toEqual(expect.any(String));
+
+    // The next run with that time skips it without the browser.
+    const again = harness();
+    const third = await runDocsExport(queue(later), config(), again.deps);
+    expect(third.skipped.map((s) => s.reason)).toEqual(['already-exported']);
+    expect(again.sessions).toBe(0);
   });
 
   it('the origin allowlist blocks requests to any other host', async () => {

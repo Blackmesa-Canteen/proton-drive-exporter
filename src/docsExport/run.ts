@@ -41,6 +41,11 @@ export interface Phase2Exported {
   file: string;
   bytes: number;
   sha256: string;
+  /**
+   * Re-export: the document changed in Proton after this earlier export (relative to the output
+   * folder, `/`-separated), which is kept beside the new file.
+   */
+  previousFile?: string;
 }
 
 export interface Phase2Skipped {
@@ -216,6 +221,9 @@ function record(
         file: relativeFile(outDir, outcome.file),
         bytes: outcome.bytes,
         sha256: outcome.sha256,
+        ...(outcome.previousFile !== undefined
+          ? { previousFile: relativeFile(outDir, outcome.previousFile) }
+          : {}),
       });
     } else if (outcome.status === 'skipped') {
       report.skipped.push({

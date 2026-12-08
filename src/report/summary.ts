@@ -161,17 +161,23 @@ export function formatScopeTargets(
   });
 }
 
-const SKIP_LABELS: Readonly<Record<string, string>> = {
+export const SKIP_LABELS: Readonly<Record<string, string>> = {
   'already-exported': 'already exported (resumed)',
   'blocked-by-dialog': 'blocked by a dialog in the editor',
   trashed: 'in the trash',
   'format-unavailable': 'format not offered by the editor',
+  'content-unchanged': 'unchanged (content identical, time updated)',
 };
 
 function countBy<T>(items: readonly T[], key: (item: T) => string): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
   return counts;
+}
+
+/** Exported formats that replaced an outdated earlier export (changed in Proton). Pure. */
+export function reexportedCount(report: Readonly<Pick<Phase2Report, 'exported'>>): number {
+  return report.exported.filter((entry) => entry.previousFile !== undefined).length;
 }
 
 /**
@@ -189,9 +195,16 @@ export function formatPhase2Summary(
       : report.failed.length > 0
         ? `${symbols.fail} completed with errors`
         : `${symbols.ok} completed`;
+  const reexported = reexportedCount(report);
   const lines = [
     `Phase 2 ${status} (${report.total} Docs/Sheets in the queue)`,
     `Exported: ${report.exported.length}`,
+    ...(reexported > 0
+      ? [
+          `  ${symbols.bullet} ${reexported} re-exported (changed in Proton; the earlier file is ` +
+            'kept beside it)',
+        ]
+      : []),
     `Skipped: ${report.skipped.length}`,
   ];
   for (const [reason, count] of countBy(report.skipped, (s) => s.reason)) {

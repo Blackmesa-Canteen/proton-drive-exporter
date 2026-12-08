@@ -317,6 +317,7 @@ export const QueuedDocumentSchema = z.object({
   relativePath: z.string().min(1),
   originalName: z.string(),
   kind: z.enum(['doc', 'sheet', 'unknown']),
+  modifiedAt: z.string().optional(),
 });
 
 /**

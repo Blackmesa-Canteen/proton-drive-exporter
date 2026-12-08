@@ -360,6 +360,7 @@ export function addDocument(
     relativePath,
     originalName: originalName ?? '',
     kind,
+    modifiedAt: node.modificationTime,
   });
   result.skippedItems.push({
     path: relativePath,

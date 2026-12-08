@@ -260,6 +260,7 @@ describe('enumerateScope (real-shaped fixtures, stubbed CLI)', () => {
         relativePath: 'pde-test/office/export-test',
         originalName: 'export-test',
         kind: 'doc',
+        modifiedAt: '2026-12-08T01:59:39.000Z',
       },
       {
         uid: lnk(14),
@@ -269,6 +270,7 @@ describe('enumerateScope (real-shaped fixtures, stubbed CLI)', () => {
         relativePath: 'pde-test/office/export-test (1)',
         originalName: 'export-test (1)',
         kind: 'sheet',
+        modifiedAt: '2026-12-08T02:02:01.000Z',
       },
     ]);
     expect(target?.content.items.map((i) => i.path)).toEqual([
