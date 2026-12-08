@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { chmod, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -715,6 +715,182 @@ describe('runExport (non-interactive, fake CLI)', () => {
     expect(downloads[0]?.at(-1)).toBe(path.join(tmp, 'out', 'shared-with-me', 'Same-1'));
     expect(stderr.join('')).toContain('1 shared items cannot be downloaded by the official CLI');
     expect(process.exitCode).toBe(1);
+  });
+
+  describe('--path (scoped phase 1)', () => {
+    it('downloads only the given folder where takeout would put it; no takeout run', async () => {
+      const downloads: string[][] = [];
+      const run = fakeCli(
+        { '/trash': [], '/photos-trash': [] },
+        {
+          download: async (argv) => {
+            downloads.push([...argv]);
+            const local = argv[7] as string;
+            await mkdir(path.join(local, 'Notes'), { recursive: true });
+            await writeFile(path.join(local, 'Notes', 'todo.txt'), 'x');
+            return { code: 0, stdout: '' };
+          },
+        },
+      );
+      await runExport(
+        config({
+          path: ['/my-files/Notes/'],
+          include: ['shared-with-me', 'trash'],
+          skipDocs: true,
+        }),
+        { run, sleep: () => Promise.resolve() },
+      );
+      expect(run.calls.some((c) => c.startsWith('takeout'))).toBe(false);
+      // shared-with-me is ignored with --path; trash still runs.
+      expect(run.calls).not.toContain('filesystem list /shared-with-me');
+      expect(run.calls).toContain('filesystem list /trash');
+      expect(run.calls).toContain('filesystem info /my-files/Notes');
+      expect(run.calls.filter((c) => c.startsWith('filesystem list /my-files'))).toEqual([
+        'filesystem list /my-files/Notes',
+        'filesystem list /my-files/Notes/Empty',
+      ]);
+      expect(downloads).toEqual([
+        [
+          'filesystem',
+          'download',
+          '-f',
+          'skip',
+          '-d',
+          'merge',
+          '/my-files/Notes',
+          path.join(tmp, 'out', 'my-files'),
+        ],
+      ]);
+      const manifest = await readManifest();
+      expect(manifest.scope).toEqual(['/my-files/Notes']);
+      expect(manifest.phase1).toMatchObject({
+        status: 'completed',
+        takeoutExitCode: null,
+        included: ['my-files'],
+        totals: { items: 1, docsAndSheets: 1, errors: 0 },
+      });
+      expect(manifest.phase2.queue).toEqual([
+        expect.objectContaining({
+          sectionPath: 'my-files',
+          relativePath: 'Notes/Meeting notes',
+          kind: 'doc',
+        }),
+      ]);
+      expect(manifest.trash).toMatchObject({ items: 0 });
+      const section = JSON.parse(
+        await readFile(path.join(tmp, 'out', 'my-files', 'manifest.json'), 'utf8'),
+      ) as { items: { path: string }[]; scope: string[] };
+      expect(section.items.map((i) => i.path)).toEqual(['Notes/todo.txt']);
+      expect(section.scope).toEqual(['/my-files/Notes']);
+      const text = stderr.join('');
+      expect(text).toContain(
+        '--path limits the run to the given folders: --include shared-with-me is ignored ' +
+          '(the trash inventory still runs).',
+      );
+      expect(text).toContain('Phase 1: selected folders only:');
+      expect(text).toContain('Scope          /my-files/Notes');
+      expect(text).toContain('Only these folders are downloaded');
+      expect(text).toContain('/my-files/Notes: downloaded (1 files, 1 Docs, 0 Sheets)');
+      expect(text).toContain('Scope: /my-files/Notes');
+      expect(process.exitCode).toBeUndefined();
+
+      // Repeating with another path extends the section manifest.
+      stdout.length = 0;
+      await runExport(config({ path: ['/my-files/Photos of whiteboard.png'], skipDocs: true }), {
+        run: fakeCli(
+          {},
+          {
+            download: async (argv) => {
+              await writeFile(path.join(argv[7] as string, 'Photos of whiteboard.png'), 'x');
+              return { code: 0, stdout: '' };
+            },
+          },
+        ),
+        sleep: () => Promise.resolve(),
+      });
+      const extended = JSON.parse(
+        await readFile(path.join(tmp, 'out', 'my-files', 'manifest.json'), 'utf8'),
+      ) as { items: { path: string }[]; scope: string[] };
+      expect(extended.items.map((i) => i.path)).toEqual([
+        'Notes/todo.txt',
+        'Photos of whiteboard.png',
+      ]);
+      expect(extended.scope).toEqual(['/my-files/Notes', '/my-files/Photos of whiteboard.png']);
+
+      // --verify sees both, without a takeout run manifest.
+      stdout.length = 0;
+      await runExport(config({ verify: true }), { run: fakeCli() });
+      const verified = JSON.parse(stdout.join('')) as { phase1: { ok: number; missing: number } };
+      expect(verified.phase1).toMatchObject({ ok: 2, missing: 0 });
+    });
+
+    it('phase 2 gets only the Docs/Sheets inside the path; a missing path exits 1', async () => {
+      const docs = stubDocs(report({ total: 1 }));
+      await runExport(config({ path: ['/devices/Laptop/Projects', '/my-files/Nope'] }), {
+        run: fakeCli({}, { download: () => Promise.resolve({ code: 0, stdout: '' }) }),
+        sleep: () => Promise.resolve(),
+        runDocsExport: docs,
+      });
+      expect(docs.calls[0]?.queue).toEqual([
+        expect.objectContaining({
+          sectionPath: 'devices',
+          relativePath: 'Laptop/Projects/Roadmap',
+        }),
+      ]);
+      const manifest = await readManifest();
+      expect(manifest.phase1?.status).toBe('completed-with-errors');
+      expect(stderr.join('')).toContain('/my-files/Nope: not found');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('dry run: lists only the given subtree, --max-depth relative to it', async () => {
+      const tree = JSON.parse(
+        readFileSync(path.join(FIXTURES, 'dry-run', 'tree.json'), 'utf8'),
+      ) as Record<string, Record<string, unknown>[]>;
+      // The device's root folder (the /devices listing itself has device entries, not nodes).
+      const root = { ...tree['/devices/Laptop']?.[0], name: { ok: true, value: 'Laptop' } };
+      const run = fakeCli(
+        {},
+        { info: (target) => (target === '/devices/Laptop' ? root : undefined) },
+      );
+      await runExport(config({ dryRun: true, path: ['/devices/Laptop'], maxDepth: 0 }), {
+        run,
+        sleep: () => Promise.resolve(),
+      });
+      expect(run.calls.filter((c) => c.startsWith('filesystem list'))).toEqual([
+        'filesystem list /',
+        'filesystem list /devices/Laptop',
+      ]);
+      expect(run.calls.some((c) => c.startsWith('filesystem download'))).toBe(false);
+      const written = JSON.parse(await readFile(path.join(tmp, 'out', 'dry-run.json'), 'utf8')) as {
+        scope: string[];
+        sections: { section: string; foldersNotListed: number }[];
+      };
+      expect(written.scope).toEqual(['/devices/Laptop']);
+      expect(written.sections).toEqual([
+        expect.objectContaining({ section: 'devices', foldersNotListed: 1 }),
+      ]);
+      expect(stderr.join('')).toContain('Scope: /devices/Laptop');
+    });
+
+    it('--only-docs --path: only the queued documents inside the path', async () => {
+      await runExport(config({ skipDocs: true }), {
+        run: fakeCli(),
+        sleep: () => Promise.resolve(),
+      });
+      stderr.length = 0;
+      stdout.length = 0;
+      process.exitCode = undefined;
+      const docs = stubDocs(report({ total: 1 }));
+      const run = fakeCli();
+      await runExport(config({ onlyDocs: true, path: ['/my-files/Notes'] }), {
+        run,
+        runDocsExport: docs,
+      });
+      expect(run.calls).toEqual([]);
+      expect(docs.calls[0]?.queue.map((d) => d.relativePath)).toEqual(['Notes/Meeting notes']);
+      expect(stderr.join('')).toContain('Only 1 of 3 queued Docs/Sheets were selected');
+    });
   });
 
   it('--verify: checks files on disk only, JSON on stdout, exit 1 on problems', async () => {

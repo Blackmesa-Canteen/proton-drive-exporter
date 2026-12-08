@@ -86,22 +86,26 @@ describe('phase 2 browser notes', () => {
     ]);
   });
 
-  it('container: when the tab opens, then the two safety lines', () => {
+  it('container: when the tab opens, then the two safety lines (no repeated sentence)', () => {
     expect(VIEWER_SAFETY_LINES).toEqual([
-      'The browser runs inside the container on this machine; the viewer is reachable only from this machine, with a one-time password.',
+      'The viewer is reachable only from this machine, with a one-time password.',
       "Choosing 'remember me' keeps the login in the pde-browser volume on this disk; --logout-after removes it.",
     ]);
     expect(phase2BrowserNotes(false, { ...hint, PDE_VIEWER_AUTO_OPEN: '1' })).toEqual([
-      'The browser runs inside the container. Nothing pops up unless Proton asks you to sign in; ' +
-        'then a tab opens by itself. You can watch anytime at ' +
+      'The browser runs inside the container on this machine. Nothing pops up unless Proton asks ' +
+        'you to sign in; then a tab opens by itself. You can watch anytime at ' +
         'http://127.0.0.1:6080/vnc.html (password: abc).',
       ...VIEWER_SAFETY_LINES,
     ]);
     expect(phase2BrowserNotes(false, hint)).toEqual([
-      'The browser runs inside the container. Open http://127.0.0.1:6080/vnc.html (password: abc) ' +
-        'to watch it; sign in there if Proton asks.',
+      'The browser runs inside the container on this machine. Open ' +
+        'http://127.0.0.1:6080/vnc.html (password: abc) to watch it; sign in there if Proton asks.',
       ...VIEWER_SAFETY_LINES,
     ]);
+    for (const env of [hint, { ...hint, PDE_VIEWER_AUTO_OPEN: '1' }]) {
+      const text = phase2BrowserNotes(false, env).join('\n');
+      expect(text.split('The browser runs inside the container')).toHaveLength(2);
+    }
   });
 
   it('headless: nothing about a window', () => {

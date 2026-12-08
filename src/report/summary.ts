@@ -1,6 +1,7 @@
 import type { Phase2Report } from '../docsExport/run.js';
 import type { DryRunReport } from '../takeout/dryRun.js';
 import type { QueuedDocument } from '../takeout/docsQueue.js';
+import type { ScopeTarget } from '../takeout/scoped.js';
 import type { Symbols } from '../tui/symbols.js';
 import type { SharedSummary } from '../takeout/sharedWithMe.js';
 import type { TrashSummary } from '../takeout/trash.js';
@@ -36,6 +37,7 @@ export function formatDryRunSummary(
   verbose = false,
 ): string[] {
   const lines: string[] = [];
+  if (report.scope !== undefined) lines.push(scopeLine(report.scope));
   for (const s of report.sections) {
     const size =
       s.filesWithSize === s.files
@@ -82,23 +84,28 @@ export function formatPhase1Summary(
   verbose = false,
 ): string[] {
   const { phase1, phase2 } = manifest;
+  const scope = manifest.scope !== undefined ? [scopeLine(manifest.scope)] : [];
   if (phase1 === null) {
     return [
+      ...scope,
       'Phase 1 (takeout) was not run.',
       `Docs: ${phase2.docs}, Sheets: ${phase2.sheets}, kind unknown: ${phase2.unknownKind}`,
       '',
       queuedLine(phase2.queued),
     ];
   }
-  const lines = phase1.sections.map(
-    (s) =>
-      `${s.section}: ${s.items} exported, ${s.docsAndSheets} Docs/Sheets queued, ` +
-      `${s.otherSkipped} skipped, ${s.errors} errors`,
-  );
+  const lines = [
+    ...scope,
+    ...phase1.sections.map(
+      (s) =>
+        `${s.section}: ${s.items} exported, ${s.docsAndSheets} Docs/Sheets queued, ` +
+        `${s.otherSkipped} skipped, ${s.errors} errors`,
+    ),
+  ];
   if (phase1.missingSectionManifests.length > 0) {
     lines.push(`${symbols.warn} No manifest for: ${phase1.missingSectionManifests.join(', ')}`);
   }
-  if (phase1.takeoutExitCode !== 0) {
+  if (phase1.takeoutExitCode !== 0 && manifest.scope === undefined) {
     lines.push(`${symbols.warn} takeout exited with code ${String(phase1.takeoutExitCode)}`);
   }
   lines.push(
@@ -114,6 +121,43 @@ export function formatPhase1Summary(
   }
   lines.push('', queuedLine(phase2.queued));
   return lines;
+}
+
+/** `Scope: /my-files/A, /my-files/B`: the paths the user gave with `--path`. Pure. */
+export function scopeLine(scope: readonly string[]): string {
+  return `Scope: ${scope.join(', ')}`;
+}
+
+const TARGET_LABELS: Readonly<Record<ScopeTarget['status'], string>> = {
+  pending: 'not downloaded',
+  queued: 'Doc/Sheet, queued for phase 2',
+  downloaded: 'downloaded',
+  failed: 'download failed',
+  'not-found': 'not found',
+  refused: 'not downloaded',
+};
+
+/**
+ * One line per `--path` of a scoped phase 1: what happened to it. The paths are the ones the user
+ * typed; the names below them are not printed. Pure.
+ */
+export function formatScopeTargets(
+  targets: readonly ScopeTarget[],
+  symbols: Readonly<Symbols>,
+): string[] {
+  return targets.map((target) => {
+    const ok = target.status === 'downloaded' || target.status === 'queued';
+    const clean = ok && target.content.errors.length === 0;
+    const symbol = clean ? symbols.ok : ok ? symbols.warn : symbols.fail;
+    const { counts } = target.content;
+    const found =
+      target.kind === 'folder'
+        ? ` (${counts.files} files, ${counts.docs} Docs, ${counts.sheets} Sheets` +
+          `${counts.listingErrors > 0 ? `, ${counts.listingErrors} folders not listed` : ''})`
+        : '';
+    const why = !ok && target.error !== undefined ? `: ${target.error}` : '';
+    return `${symbol} ${target.path}: ${TARGET_LABELS[target.status]}${found}${why}`;
+  });
 }
 
 const SKIP_LABELS: Readonly<Record<string, string>> = {

@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { cancel, confirm, isCancel, log, note, outro, spinner } from '@clack/prompts';
 
-import type { ExportConfig } from './config.js';
+import { ignoredIncludes, type ExportConfig } from './config.js';
 import {
   LoginRequiredError,
   defaultProfileDir,
@@ -32,6 +32,7 @@ import {
   readQueueSource,
   withMoreQueued,
   withPhase2,
+  withScopedPhase1,
   writeExporterManifest,
   type ExporterManifest,
 } from './report/exporterManifest.js';
@@ -40,6 +41,7 @@ import {
   formatDryRunSummary,
   formatPhase1Summary,
   formatPhase2Summary,
+  formatScopeTargets,
   formatSharedSummary,
   formatTrashSummary,
   formatVerifySummary,
@@ -52,19 +54,28 @@ import { verifyExport, verifyPassed } from './report/verify.js';
 import {
   collectDocsQueue,
   createCliLister,
+  createCliNodeResolver,
   createCliUidResolver,
   createInfoKindResolver,
+  downloadScope,
   downloadSharedRoots,
+  downloadableTargets,
+  enumerateScope,
   enumerateSharedWithMe,
+  filterQueueByScope,
   inventoryTrash,
   pacedLister,
   readSectionManifests,
   runTakeout,
+  scopeComplete,
+  scopedDryRun,
+  scopedSectionCounts,
   sharedComplete,
   summariseShared,
   summariseTrash,
   takeoutSectionsOf,
   walkDrive,
+  writeScopedManifests,
   writeSharedManifest,
   type DryRunReport,
   type QueuedDocument,
@@ -356,21 +367,35 @@ async function dryRunStage(ctx: Ctx, binary: string): Promise<void> {
   const { config, ui, run, deps } = ctx;
   ui.info(DRY_RUN_PACE_NOTE);
   const started = ctx.clock();
+  const scoped = config.paths.length > 0;
   const report = await ui.task(
-    'Listing your Drive, one folder at a time (no downloads)',
+    scoped
+      ? 'Listing the folders given with --path, one at a time (no downloads)'
+      : 'Listing your Drive, one folder at a time (no downloads)',
     async (update) => {
       let last: WalkProgress = { listCalls: 0, files: 0, docs: 0, sheets: 0 };
       const render = () => update(formatWalkProgress(last, ctx.clock() - started));
       const stopTicker = startTicker(render);
+      const maxDepth = config.maxDepth !== undefined ? { maxDepth: config.maxDepth } : {};
+      const onProgress = (progress: WalkProgress) => {
+        last = progress;
+        render();
+      };
       try {
+        if (scoped) {
+          return await scopedDryRun(config.paths, config.include, {
+            list: createCliLister(binary, run),
+            resolveNode: createCliNodeResolver(binary, run),
+            ...sleepOpt(deps),
+            ...maxDepth,
+            onListed: onProgress,
+          });
+        }
         return await walkDrive(config.include, createCliLister(binary, run), {
           ...sleepOpt(deps),
-          ...(config.maxDepth !== undefined ? { maxDepth: config.maxDepth } : {}),
+          ...maxDepth,
           resolveUid: createCliUidResolver(binary, run),
-          onProgress: (progress) => {
-            last = progress;
-            render();
-          },
+          onProgress,
         });
       } finally {
         stopTicker();
@@ -431,7 +456,7 @@ async function takeoutStage(
   ui.summary('Phase 1: files, device backups and photos', [
     `Output folder  ${config.outDir}`,
     `Sections       ${sections.join(', ')}`,
-    ...(optIn.length > 0 ? [`Then          ${optIn.join(', ')}`] : []),
+    ...(optIn.length > 0 ? [`Then           ${optIn.join(', ')}`] : []),
     '',
     'The official CLI downloads everything selected. This can take a long time; re-runs skip',
     'files that are already there.',
@@ -469,6 +494,109 @@ async function takeoutStage(
   const file = await writeExporterManifest(config.outDir, manifest);
   ui.summary('Phase 1 summary', [
     ...formatPhase1Summary(manifest, getSymbols(), config.verbose),
+    `Manifest: ${file}`,
+  ]);
+  if (manifest.phase1?.status !== 'completed') process.exitCode = 1;
+  return manifest;
+}
+
+/**
+ * Phase 1 with `--path` (no `takeout run`, which has no path option): resolve and list each given
+ * folder, download it with `filesystem download` where a full takeout would put it, merge the
+ * section manifests, queue its Docs/Sheets. Returns undefined when the user declined.
+ */
+async function scopedStage(
+  ctx: Ctx,
+  preflight: PreflightReport,
+  binary: string,
+): Promise<ExporterManifest | undefined> {
+  const { config, ui, run, deps } = ctx;
+  const trash = config.include.includes('trash');
+  ui.summary('Phase 1: selected folders only', [
+    `Output folder  ${config.outDir}`,
+    `Scope          ${config.paths.join(', ')}`,
+    ...(trash ? ['Then           trash (inventory only)'] : []),
+    '',
+    'Only these folders are downloaded, with the official CLI (filesystem download), into the',
+    'same places a full export would use. Nothing else in your Drive is downloaded. Re-runs skip',
+    'files that are already there.',
+    unencryptedDownloadsLine(config.outDir),
+  ]);
+  if (!(await ui.confirm('Download these folders?'))) {
+    ui.done('Cancelled: nothing was exported.');
+    return undefined;
+  }
+  await mkdir(config.outDir, { recursive: true, mode: 0o700 });
+  const startedAt = ctx.now();
+  const started = ctx.clock();
+  const found = { files: 0, docs: 0, sheets: 0 };
+  const enumeration = await ui.task(
+    'Phase 1: listing the selected folders (nothing downloaded yet)',
+    async (update) => {
+      let listCalls = 0;
+      const render = () =>
+        update(formatWalkProgress({ listCalls, ...found }, ctx.clock() - started));
+      const stopTicker = startTicker(render);
+      try {
+        return await enumerateScope(config.paths, {
+          list: createCliLister(binary, run),
+          resolveNode: createCliNodeResolver(binary, run),
+          found,
+          ...sleepOpt(deps),
+          onListed: (progress) => {
+            listCalls = progress.listCalls;
+            render();
+          },
+        });
+      } finally {
+        stopTicker();
+        render();
+      }
+    },
+  );
+  if (downloadableTargets(enumeration).length > 0) {
+    await ui.task('Phase 1: proton-drive filesystem download', (update) =>
+      downloadScope(binary, config.outDir, enumeration, {
+        run,
+        onTarget: (index, total) => update(`Folder ${index + 1}/${total}: downloading`),
+        onStderr: ui.interactive
+          ? (chunk) => {
+              const line = progressLine(chunk);
+              if (line !== undefined) update(line);
+            }
+          : (chunk) => process.stderr.write(chunk),
+      }),
+    );
+  }
+  const manifests = await writeScopedManifests(config.outDir, enumeration, ctx.now());
+  for (const failure of manifests.failed) {
+    ui.warn(`${failure.manifest}: ${failure.error}`);
+  }
+  const base = buildExporterManifest({
+    toolVersion: TOOL_VERSION,
+    createdAt: startedAt,
+    cliPath: binary,
+    checksum: preflight.checksum,
+    version: preflight.version,
+    takeout: null,
+    sectionManifests: null,
+    docsQueue: { queue: enumeration.queue, invalid: [] },
+  });
+  const manifest = withScopedPhase1(base, {
+    scope: config.paths,
+    startedAt,
+    finishedAt: ctx.now(),
+    version: preflight.version,
+    complete: scopeComplete(enumeration) && manifests.failed.length === 0,
+    sections: scopedSectionCounts(enumeration),
+  });
+  const file = await writeExporterManifest(config.outDir, manifest);
+  const symbols = getSymbols();
+  ui.summary('Phase 1 summary', [
+    ...formatScopeTargets(enumeration.targets, symbols),
+    '',
+    ...formatPhase1Summary(manifest, symbols, config.verbose),
+    ...manifests.written.map((written) => `Section manifest: ${path.join(config.outDir, written)}`),
     `Manifest: ${file}`,
   ]);
   if (manifest.phase1?.status !== 'completed') process.exitCode = 1;
@@ -582,17 +710,30 @@ export function selectQueue(
 async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<ExporterManifest> {
   const { config, ui, deps, logger } = ctx;
   const queue = manifest.phase2.queue;
-  const { selected, unknownUids } = selectQueue(queue, config);
+  let candidates: readonly QueuedDocument[] = queue;
+  if (config.onlyDocs && config.paths.length > 0) {
+    // `--only-docs --path`: only the queued documents inside the given folders.
+    const scoped = filterQueueByScope(queue, config.paths);
+    candidates = scoped.selected;
+    for (const unmatched of scoped.unmatched) {
+      ui.warn(
+        `--path ${unmatched} names a folder by its UID; --only-docs cannot match it without the ` +
+          'CLI, so it selects nothing. Give that path by name.',
+      );
+    }
+  }
+  const { selected, unknownUids } = selectQueue(candidates, config);
   if (unknownUids > 0) {
     ui.warn(`${unknownUids} of the --uid values are not in the queue; they are ignored.`);
   }
   if (selected.length === 0) {
-    ui.warn('No queued Doc or Sheet matches --uid/--limit: phase 2 not run.');
+    ui.warn('No queued Doc or Sheet matches --path/--uid/--limit: phase 2 not run.');
     return manifest;
   }
   const partial = selected.length < queue.length;
+  const filters = candidates === queue ? '--limit/--uid' : '--path/--limit/--uid';
   const what = partial
-    ? `${selected.length} of the ${queue.length} queued Docs/Sheets (--limit/--uid)`
+    ? `${selected.length} of the ${queue.length} queued Docs/Sheets (${filters})`
     : `${queue.length} Docs/Sheets`;
   // No word about a browser window here: in the container nothing opens until a sign-in is needed.
   if (!(await ui.confirm(`Export ${what} through the web editor?`))) {
@@ -717,7 +858,7 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     ...(partial
       ? [
           `Only ${selected.length} of ${queue.length} queued Docs/Sheets were selected ` +
-            '(--limit/--uid). Run again without them for the rest; finished ones are skipped.',
+            `(${filters}). Run again without them for the rest; finished ones are skipped.`,
         ]
       : []),
     `Manifest: ${file}`,
@@ -830,6 +971,9 @@ async function onlyDocsStage(ctx: Ctx): Promise<void> {
 /** `--verify`: checks the export on disk. No CLI, no browser, no network. */
 async function verifyStage(ctx: Ctx): Promise<void> {
   const { config, ui } = ctx;
+  if (config.paths.length > 0) {
+    ui.warn('--verify checks the whole output folder; --path is ignored.');
+  }
   let report;
   try {
     report = await ui.task('Verifying the export on disk (no network)', () =>
@@ -857,7 +1001,8 @@ async function verifyStage(ctx: Ctx): Promise<void> {
 /**
  * Entry point. `--verify` only checks files on disk. `--only-docs` skips preflight and phase 1 and
  * reads the queue from exporter-manifest.json (or dry-run.json). Otherwise: preflight, then either
- * the dry run (list, no downloads) or phase 1 (takeout), shared-with-me, trash inventory, and
+ * the dry run (list, no downloads) or phase 1 (takeout, or with `--path` only the given folders
+ * through `filesystem download`), shared-with-me (not with `--path`), trash inventory, and
  * phase 2 (Docs and Sheets through the web editor) unless `--skip-docs`. `--logout-after` runs
  * `proton-drive auth logout` and deletes the browser profile at the very end. An interactive run
  * ends with the equivalent non-interactive command line.
@@ -906,12 +1051,22 @@ export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promi
     } else {
       const preflight = await preflightStage(ctx);
       binary = preflight.binary;
+      const ignored = ignoredIncludes(config);
+      if (ignored.length > 0) {
+        ui.warn(
+          `--path limits the run to the given folders: --include ${ignored.join(', ')} is ` +
+            `ignored${config.include.includes('trash') ? ' (the trash inventory still runs)' : ''}.`,
+        );
+      }
+      const scoped = config.paths.length > 0;
       if (config.dryRun) {
         await dryRunStage(ctx, preflight.binary);
       } else {
-        let manifest = await takeoutStage(ctx, preflight.report, preflight.binary);
+        let manifest = scoped
+          ? await scopedStage(ctx, preflight.report, preflight.binary)
+          : await takeoutStage(ctx, preflight.report, preflight.binary);
         if (manifest !== undefined) {
-          if (config.include.includes('shared-with-me')) {
+          if (!scoped && config.include.includes('shared-with-me')) {
             manifest = await sharedStage(ctx, preflight.binary, manifest);
           }
           if (config.include.includes('trash')) {

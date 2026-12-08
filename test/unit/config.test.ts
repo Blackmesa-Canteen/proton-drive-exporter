@@ -6,8 +6,11 @@ import {
   ConfigError,
   DEFAULT_PACE,
   PACE_FLOOR_SECONDS,
+  dedupeScopePaths,
+  ignoredIncludes,
   parseDocsFormats,
   parsePace,
+  parseScopePath,
   parseSections,
   parseSheetsFormats,
   resolveConfig,
@@ -69,6 +72,7 @@ describe('resolveConfig', () => {
     expect(resolveConfig({}, '/home/user')).toEqual({
       outDir: path.resolve('/home/user', 'proton-drive-export'),
       include: ['my-files', 'devices', 'photos'],
+      includeExplicit: false,
       docsFormats: ['docx'],
       sheetsFormats: ['xlsx'],
       pace: DEFAULT_PACE,
@@ -78,6 +82,7 @@ describe('resolveConfig', () => {
       ephemeralProfile: false,
       dryRun: false,
       verify: false,
+      paths: [],
       uids: [],
       onlyDocs: false,
       skipDocs: false,
@@ -142,6 +147,12 @@ describe('command line', () => {
       '--dry-run',
       '--max-depth',
       '2',
+      '--path',
+      '/my-files/Taxes/',
+      '--path',
+      '/devices/Laptop//Documents',
+      '--path',
+      '/my-files/Taxes/2025',
       '--skip-docs',
       '--non-interactive',
       '--cli-path',
@@ -153,6 +164,7 @@ describe('command line', () => {
     expect(config).toEqual({
       outDir: '/tmp/export',
       include: ['my-files', 'shared-with-me', 'trash'],
+      includeExplicit: true,
       docsFormats: ['docx', 'odt'],
       sheetsFormats: ['csv'],
       pace: { minSeconds: 3, maxSeconds: 8 },
@@ -163,6 +175,7 @@ describe('command line', () => {
       dryRun: true,
       maxDepth: 2,
       verify: false,
+      paths: ['/my-files/Taxes', '/devices/Laptop/Documents'],
       uids: [],
       onlyDocs: false,
       skipDocs: true,
@@ -223,8 +236,114 @@ describe('command line', () => {
     [['--verify', '--only-docs']],
     [['--verify', '--logout-after']],
     [['--verify', '--limit', '2']],
+    [['--path', 'my-files/Taxes']],
+    [['--path', '/photos/2024']],
+    [['--path', '/my-files']],
+    [['--path', '/my-files/../devices/x']],
   ])('rejects %j', async (args) => {
     await expect(parseArgs(args)).rejects.toThrow();
+  });
+});
+
+describe('--path', () => {
+  it.each([
+    ['/my-files/Taxes', '/my-files/Taxes'],
+    ['/my-files/Taxes/', '/my-files/Taxes'],
+    ['//my-files//Taxes///2025//', '/my-files/Taxes/2025'],
+    ['/devices/Laptop/Documents', '/devices/Laptop/Documents'],
+    ['/shared-with-me/Team plan', '/shared-with-me/Team plan'],
+    ['/my-files/A\\/B testing', '/my-files/A\\/B testing'],
+    [
+      '/my-files/abcdefghijklmnopqrstuv~abcdefghijklmnopqrstuv',
+      '/my-files/abcdefghijklmnopqrstuv~abcdefghijklmnopqrstuv',
+    ],
+    ['/my-files/Ünïcode ✓/[2024]', '/my-files/Ünïcode ✓/[2024]'],
+  ])('accepts %j as %j', (input, expected) => {
+    expect(parseScopePath(input)).toBe(expected);
+    // Normalising is idempotent (commander and resolveConfig both parse).
+    expect(parseScopePath(expected)).toBe(expected);
+  });
+
+  it.each([
+    ['my-files/Taxes', /absolute Drive path/],
+    ['', /absolute Drive path/],
+    ['/', /must start with \/my-files\//],
+    ['/photos/2024', /must start with/],
+    ['/trash/x', /must start with/],
+    ['/shared-by-me/x', /must start with/],
+    ['/My-Files/x', /must start with/],
+    ['/my-files', /whole \/my-files section/],
+    ['/devices/', /whole \/devices section/],
+    ['/my-files/../devices/x', /"\." and "\.\." are not allowed/],
+    ['/my-files/./x', /not allowed/],
+    ['/my-files/a/..', /not allowed/],
+    ['/my-files/a\\', /backslash/],
+    ['/my-files/a\nb', /control character/],
+    ['/my-files/a\u0000b', /control character/],
+    ['/my-files/a\u007fb', /control character/],
+  ])('rejects %j', (input, message) => {
+    expect(() => parseScopePath(input)).toThrow(ConfigError);
+    expect(() => parseScopePath(input)).toThrow(message);
+  });
+
+  it('never echoes a control character in the error', () => {
+    expect(() => parseScopePath('/my-files/a\rb')).toThrow(
+      'invalid --path: it contains a control character',
+    );
+  });
+
+  it('dedupes paths and drops paths inside another given path, keeping the order', () => {
+    expect(
+      dedupeScopePaths([
+        '/my-files/B',
+        '/my-files/A/x',
+        '/my-files/A',
+        '/my-files/B',
+        '/my-files/AB',
+        '/devices/L/A',
+      ]),
+    ).toEqual(['/my-files/B', '/my-files/A', '/my-files/AB', '/devices/L/A']);
+    // An escaped slash is part of a name, not a separator.
+    expect(dedupeScopePaths(['/my-files/A\\/B', '/my-files/A'])).toEqual([
+      '/my-files/A\\/B',
+      '/my-files/A',
+    ]);
+  });
+
+  it('resolveConfig: --path is validated, normalised and deduped', () => {
+    expect(resolveConfig({ path: ['/my-files/A/', '/my-files/A/b'] }, '/x').paths).toEqual([
+      '/my-files/A',
+    ]);
+    expect(() => resolveConfig({ path: ['/photos/x'] }, '/x')).toThrow(ConfigError);
+    expect(resolveConfig({}, '/x').paths).toEqual([]);
+  });
+
+  it('works with --dry-run, --only-docs, --skip-docs, --limit, --uid and --verify', async () => {
+    const p = ['--path', '/my-files/A'];
+    expect(await parseArgs([...p, '--dry-run', '--max-depth', '1'])).toMatchObject({
+      dryRun: true,
+      maxDepth: 1,
+      paths: ['/my-files/A'],
+    });
+    expect(await parseArgs([...p, '--only-docs', '--limit', '1', '--uid', 'v~l'])).toMatchObject({
+      onlyDocs: true,
+      paths: ['/my-files/A'],
+    });
+    expect(await parseArgs([...p, '--skip-docs'])).toMatchObject({ skipDocs: true });
+    expect(await parseArgs([...p, '--verify'])).toMatchObject({ verify: true });
+  });
+
+  it('ignoredIncludes: explicit sections other than trash, only with --path', () => {
+    const cfg = (raw: Parameters<typeof resolveConfig>[0]) => resolveConfig(raw, '/x');
+    expect(ignoredIncludes(cfg({ path: ['/my-files/A'] }))).toEqual([]);
+    expect(ignoredIncludes(cfg({ path: ['/my-files/A'], include: ['trash'] }))).toEqual([]);
+    expect(
+      ignoredIncludes(cfg({ path: ['/my-files/A'], include: ['my-files', 'devices', 'photos'] })),
+    ).toEqual(['my-files', 'devices', 'photos']);
+    expect(
+      ignoredIncludes(cfg({ path: ['/my-files/A'], include: ['shared-with-me', 'trash'] })),
+    ).toEqual(['shared-with-me']);
+    expect(ignoredIncludes(cfg({ include: ['shared-with-me'] }))).toEqual([]);
   });
 });
 

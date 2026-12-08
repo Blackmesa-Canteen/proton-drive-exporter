@@ -23,6 +23,7 @@ import {
   unencryptedFilesLine,
   withMoreQueued,
   withPhase2,
+  withScopedPhase1,
   writeExporterManifest,
 } from '../../src/report/index.js';
 import { collectDocsQueue, readSectionManifests } from '../../src/takeout/index.js';
@@ -240,6 +241,63 @@ describe('manifests without phase 1', () => {
     });
     expect(manifest).toMatchObject({ cli: null, phase1: null, sharedWithMe: null, trash: null });
     expect(formatPhase1Summary(manifest, ASCII_SYMBOLS)[0]).toBe('Phase 1 (takeout) was not run.');
+  });
+
+  it('a scoped run (--path) records the scope and fills phase 1 from its own downloads', () => {
+    const base = buildExporterManifest({
+      toolVersion: '0.0.0-test',
+      createdAt: new Date('2026-12-08T10:00:00.000Z'),
+      cliPath: '/bin/pd',
+      checksum: null,
+      version: { cliVersion: '0.9.0', sdkVersion: '0.22.2', raw: 'x' },
+      takeout: null,
+      sectionManifests: null,
+      docsQueue: { queue: [doc('v~a')], invalid: [] },
+    });
+    const manifest = withScopedPhase1(base, {
+      scope: ['/my-files/Taxes', '/devices/Laptop/Docs'],
+      startedAt: new Date('2026-12-08T10:00:00.000Z'),
+      finishedAt: new Date('2026-12-08T10:05:00.000Z'),
+      version: { cliVersion: '0.9.0', sdkVersion: '0.22.2', raw: 'x' },
+      complete: true,
+      sections: [
+        { section: 'my-files', items: 4, docsAndSheets: 1, errors: 0 },
+        { section: 'devices', items: 2, docsAndSheets: 0, errors: 0 },
+      ],
+    });
+    expect(manifest.exporterManifestVersion).toBe(1);
+    expect(Object.keys(manifest).slice(0, 5)).toEqual([
+      'exporterManifestVersion',
+      'tool',
+      'createdAt',
+      'scope',
+      'cli',
+    ]);
+    expect(manifest.scope).toEqual(['/my-files/Taxes', '/devices/Laptop/Docs']);
+    expect(manifest.phase1).toMatchObject({
+      status: 'completed',
+      takeoutExitCode: null,
+      cliVersion: '0.9.0',
+      included: ['my-files', 'devices'],
+      totals: { items: 6, docsAndSheets: 1, otherSkipped: 0, errors: 0 },
+    });
+    expect(manifest.phase2).toEqual(base.phase2);
+    const lines = formatPhase1Summary(manifest, ASCII_SYMBOLS);
+    expect(lines[0]).toBe('Scope: /my-files/Taxes, /devices/Laptop/Docs');
+    expect(lines.join('\n')).not.toContain('takeout exited');
+    expect(exportedAnything(manifest)).toBe(true);
+
+    const failed = withScopedPhase1(base, {
+      scope: ['/my-files/Taxes'],
+      startedAt: new Date(),
+      finishedAt: new Date(),
+      version: null,
+      complete: false,
+      sections: [],
+    });
+    expect(failed.phase1).toMatchObject({ status: 'completed-with-errors', cliVersion: 'unknown' });
+    // Without --path there is no scope field at all.
+    expect(base).not.toHaveProperty('scope');
   });
 
   it('withMoreQueued appends shared Docs/Sheets once and recounts', async () => {

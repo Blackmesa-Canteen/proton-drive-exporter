@@ -118,6 +118,22 @@ describe('equivalentCommand', () => {
     );
   });
 
+  it('--path: each path, quoted; of --include only trash is kept (the rest is ignored)', () => {
+    const config = resolveConfig({
+      out: '/x',
+      path: ['/my-files/Tax returns/', '/my-files/A\\/B', '/devices/Laptop'],
+      include: ['shared-with-me', 'trash'],
+      skipDocs: true,
+    });
+    expect(equivalentCommand(config)).toBe(
+      "proton-drive-exporter --out /x --path '/my-files/Tax returns' --path '/my-files/A\\/B' " +
+        '--path /devices/Laptop --include trash --skip-docs --non-interactive',
+    );
+    expect(
+      equivalentCommand(resolveConfig({ out: '/x', path: ['/my-files/A'], include: ['devices'] })),
+    ).toBe('proton-drive-exporter --out /x --path /my-files/A --non-interactive');
+  });
+
   it('quotes only what needs quoting', () => {
     expect(shellQuote('/plain/path-1.0')).toBe('/plain/path-1.0');
     expect(shellQuote('a b')).toBe("'a b'");

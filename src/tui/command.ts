@@ -27,7 +27,11 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
  */
 export function equivalentCommand(config: Readonly<ExportConfig>): string {
   const args: string[] = ['--out', config.outDir];
-  if (!sameList(config.include, DEFAULT_SECTIONS)) {
+  if (config.paths.length > 0) {
+    // With --path only trash still counts among the sections (the others would be ignored).
+    for (const remotePath of config.paths) args.push('--path', remotePath);
+    if (config.include.includes('trash')) args.push('--include', 'trash');
+  } else if (!sameList(config.include, DEFAULT_SECTIONS)) {
     for (const section of config.include) args.push('--include', section);
   }
   if (!sameList(config.docsFormats, DEFAULT_DOCS_FORMATS)) {

@@ -2,7 +2,13 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { ERRORS_DIR, SIDECAR_SUFFIX, SidecarSchema, sha256File } from '../docsExport/output.js';
-import { RunManifestSchema, TakeoutNodeManifestSchema } from '../protonCli/manifest.js';
+import { SCOPE_SECTIONS } from '../config.js';
+import {
+  RunManifestSchema,
+  SectionManifestSchema,
+  TakeoutNodeManifestSchema,
+  type SectionManifest,
+} from '../protonCli/manifest.js';
 import { readSectionManifests } from '../takeout/manifests.js';
 import { EXPORTER_MANIFEST_FILE } from './exporterManifest.js';
 
@@ -15,6 +21,8 @@ import { EXPORTER_MANIFEST_FILE } from './exporterManifest.js';
  *   folder) and the `items` of the section manifests: every file they name must exist. Takeout
  *   records no size or checksum (upstream `TakeoutManifestNode` at cli/v0.9.0, source-verified
  *   only), so phase 1 is checked for existence; a size is compared only if a manifest has one.
+ *   Section manifests written or merged by a scoped run (`--path`, marked with
+ *   `exporterScopedManifestVersion`) are checked the same way, also without a takeout run manifest.
  */
 
 export type VerifyStatus = 'ok' | 'mismatch' | 'missing';
@@ -204,16 +212,26 @@ export async function verifyExport(
   }
 
   // Section manifests: every exported item must still be there.
+  const sectionManifests: { section: string; manifest: SectionManifest }[] = [];
   const run = RunManifestSchema.safeParse(await readJson(path.join(outDir, 'manifest.json')));
   if (run.success) {
     const { sections } = await readSectionManifests(outDir, run.data).catch(() => ({
       sections: [],
     }));
-    for (const { section, manifest } of sections) {
-      for (const item of manifest.items) {
-        if (item.path === undefined || item.path.length === 0) continue;
-        await checkPhase1(path.resolve(outDir, section, item.path), undefined);
-      }
+    sectionManifests.push(...sections);
+  }
+  for (const section of SCOPE_SECTIONS) {
+    if (sectionManifests.some((entry) => entry.section === section)) continue;
+    const json = await readJson(path.join(outDir, section, 'manifest.json'));
+    const marked =
+      typeof json === 'object' && json !== null && 'exporterScopedManifestVersion' in json;
+    const parsed = SectionManifestSchema.safeParse(json);
+    if (marked && parsed.success) sectionManifests.push({ section, manifest: parsed.data });
+  }
+  for (const { section, manifest } of sectionManifests) {
+    for (const item of manifest.items) {
+      if (item.path === undefined || item.path.length === 0) continue;
+      await checkPhase1(path.resolve(outDir, section, item.path), undefined);
     }
   }
 

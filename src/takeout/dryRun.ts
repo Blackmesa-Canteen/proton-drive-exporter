@@ -45,6 +45,8 @@ export interface DryRunSectionSummary {
 
 export interface DryRunReport {
   dryRunVersion: 1;
+  /** `--path`: only these Drive folders were walked (absent for a whole-account dry run). */
+  scope?: string[];
   sections: DryRunSectionSummary[];
   /** Selected sections the dry run does not enumerate (photos, revisions, trash). */
   notEnumerated: Section[];
@@ -92,7 +94,8 @@ export interface WalkOptions {
   resolveUid?: ResolveUid;
 }
 
-function emptySummary(section: DryRunSection): DryRunSectionSummary {
+/** All counters at zero. Pure. */
+export function emptySummary(section: DryRunSection): DryRunSectionSummary {
   return {
     section,
     files: 0,

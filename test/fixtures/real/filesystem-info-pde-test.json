@@ -1,0 +1,29 @@
+{
+  "uid": "PdeTestVol000000000001~PdeTestLnk000000000001",
+  "parentUid": "PdeTestVol000000000001~PdeTestLnk000000000002",
+  "name": {
+    "ok": true,
+    "value": "pde-test"
+  },
+  "keyAuthor": {
+    "ok": true,
+    "value": "<redacted>"
+  },
+  "nameAuthor": {
+    "ok": true,
+    "value": "<redacted>"
+  },
+  "directRole": "admin",
+  "ownedBy": {
+    "email": "<redacted>"
+  },
+  "type": "folder",
+  "isShared": false,
+  "isSharedByUrl": false,
+  "creationTime": "2026-12-08T01:54:47.000Z",
+  "modificationTime": "2026-12-08T01:54:47.000Z",
+  "folder": {
+    "isImported": false
+  },
+  "treeEventScopeId": "PdeTestVol000000000001"
+}

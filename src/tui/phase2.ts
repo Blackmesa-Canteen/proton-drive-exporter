@@ -29,10 +29,12 @@ export function browserWindowHint(env: NodeJS.ProcessEnv = process.env): string 
   return hint !== undefined && hint.length > 0 ? hint : undefined;
 }
 
-/** Container only (viewer hint set): where the browser and its login live. */
+/**
+ * Container only (viewer hint set): where the browser and its login live. The panel line before
+ * these already says that the browser runs inside the container, so they do not repeat it.
+ */
 export const VIEWER_SAFETY_LINES: readonly string[] = [
-  'The browser runs inside the container on this machine; the viewer is reachable only from ' +
-    'this machine, with a one-time password.',
+  'The viewer is reachable only from this machine, with a one-time password.',
   "Choosing 'remember me' keeps the login in the pde-browser volume on this disk; " +
     '--logout-after removes it.',
 ];
@@ -60,10 +62,10 @@ export function phase2BrowserNotes(
   }
   return [
     viewerAutoOpens(env)
-      ? 'The browser runs inside the container. Nothing pops up unless Proton asks you to sign ' +
-        `in; then a tab opens by itself. You can watch anytime at ${hint}.`
-      : `The browser runs inside the container. Open ${hint} to watch it; sign in there if ` +
-        'Proton asks.',
+      ? 'The browser runs inside the container on this machine. Nothing pops up unless Proton ' +
+        `asks you to sign in; then a tab opens by itself. You can watch anytime at ${hint}.`
+      : `The browser runs inside the container on this machine. Open ${hint} to watch it; sign ` +
+        'in there if Proton asks.',
     ...VIEWER_SAFETY_LINES,
   ];
 }

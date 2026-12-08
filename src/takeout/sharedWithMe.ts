@@ -142,9 +142,14 @@ function rootKind(node: NodeEntity): SharedRootKind {
   return node.type === 'folder' ? 'folder' : 'file';
 }
 
+/** Container folder name for a shared root called `name` (see `containerName`). Pure. */
+export function containerSegment(name: string): string {
+  return cliLocalSegment(name).replace(/[[\]{}]/g, '_');
+}
+
 /** Local folder name for a root: the CLI's own sanitising, plus glob characters removed. Pure. */
 export function containerName(node: Pick<NodeEntity, 'uid' | 'name'>): string {
-  return cliLocalSegment(cliNodeName(node)).replace(/[[\]{}]/g, '_');
+  return containerSegment(cliNodeName(node));
 }
 
 /** `name`, `name-1`, `name-2`, ... compared case-insensitively. Pure; updates `taken`. */
@@ -158,7 +163,8 @@ export function uniqueLocalName(base: string, taken: Set<string>): string {
   }
 }
 
-function emptyCounts(): SharedCounts {
+/** All counters at zero. Pure. */
+export function emptyCounts(): SharedCounts {
   return {
     folders: 0,
     files: 0,
@@ -301,12 +307,17 @@ export async function enumerateSharedWithMe(
   return result;
 }
 
-function addDocument(
-  result: SharedEnumeration,
+/**
+ * Queues a Doc or Sheet for phase 2 and records it as a skipped item with the takeout reason.
+ * `section` is the queue's `sectionPath` (default shared-with-me).
+ */
+export function addDocument(
+  result: Pick<SharedEnumeration, 'queue' | 'skippedItems' | 'counts'>,
   node: NodeEntity,
   relativePath: string,
   owner: string | null,
   found: FoundCounter,
+  section: string = SHARED_SECTION,
 ): void {
   const kind = kindFromMediaType(node.mediaType);
   if (kind === 'unknown') return;
@@ -321,7 +332,7 @@ function addDocument(
   result.queue.push({
     uid: node.uid,
     ...ids,
-    sectionPath: SHARED_SECTION,
+    sectionPath: section,
     relativePath,
     originalName: originalName ?? '',
     kind,
@@ -342,18 +353,25 @@ function addDocument(
   }
 }
 
-interface WalkStart {
+export interface WalkStart {
+  /** Remote path of the folder to walk (depth 0). */
   remotePath: string;
+  /** Its local path relative to the section folder. */
   relativePath: string;
   owner: string | null;
   maxDepth: number;
   found: FoundCounter;
   onListed?: () => void;
+  /** `sectionPath` of queued Docs/Sheets. Default shared-with-me. */
+  section?: string;
 }
 
-/** Depth-first, one listing at a time. Local paths mirror where `filesystem download` writes. */
-async function walkFolder(
-  result: SharedEnumeration,
+/**
+ * Depth-first, one listing at a time. Local paths mirror where `filesystem download` writes.
+ * Folders below the start are addressed by UID (accepted by the CLI below a section root).
+ */
+export async function walkFolder(
+  result: Pick<SharedEnumeration, 'items' | 'skippedItems' | 'errors' | 'queue' | 'counts'>,
   list: ListChildren,
   start: WalkStart,
 ): Promise<void> {
@@ -383,7 +401,7 @@ async function walkFolder(
       const relativePath = `${folder.relativePath}/${cliLocalSegment(cliNodeName(node))}`;
       const originalName = node.name.ok ? node.name.value : null;
       if (kindFromMediaType(node.mediaType) !== 'unknown') {
-        addDocument(result, node, relativePath, start.owner, start.found);
+        addDocument(result, node, relativePath, start.owner, start.found, start.section);
       } else if (node.type === 'folder') {
         counts.folders += 1;
         if (folder.depth + 1 > start.maxDepth) {

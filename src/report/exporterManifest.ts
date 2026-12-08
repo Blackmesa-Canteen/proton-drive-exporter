@@ -33,6 +33,12 @@ export interface ExporterManifest {
   exporterManifestVersion: 1;
   tool: { name: 'proton-drive-exporter'; version: string };
   createdAt: string;
+  /**
+   * `--path`: the Drive folders this run was limited to (phase 1 then ran `filesystem download`
+   * per path instead of `takeout run`). Absent for a whole-account run. Optional, so the manifest
+   * version stays 1.
+   */
+  scope?: string[];
   /** Null when no CLI was run (`--only-docs` from dry-run.json). */
   cli: {
     path: string;
@@ -44,7 +50,11 @@ export interface ExporterManifest {
     /** `version --json` output as printed (shape not verified yet). */
     versionOutput: unknown;
   } | null;
-  /** Null when takeout was not run (only opt-in sections selected, or a queue from dry-run.json). */
+  /**
+   * Null when phase 1 was not run (only opt-in sections selected, or a queue from dry-run.json).
+   * A scoped run (`scope` set) fills it from its own downloads: `takeoutExitCode` is then null and
+   * `included` holds the sections of the scope.
+   */
   phase1: {
     status: 'completed' | 'completed-with-errors';
     takeoutExitCode: number | null;
@@ -190,6 +200,59 @@ export function buildExporterManifest(input: ExporterManifestInput): ExporterMan
       queue: [...queue],
       report: null,
     },
+  };
+}
+
+export interface ScopedPhase1Input {
+  scope: readonly string[];
+  startedAt: Date;
+  finishedAt: Date;
+  version: VersionInfo | null;
+  complete: boolean;
+  sections: readonly { section: string; items: number; docsAndSheets: number; errors: number }[];
+}
+
+/** Copy of `manifest` with `scope` and the phase 1 result of a scoped run (`--path`). Pure. */
+export function withScopedPhase1(
+  manifest: Readonly<ExporterManifest>,
+  input: Readonly<ScopedPhase1Input>,
+): ExporterManifest {
+  const sections: Phase1SectionSummary[] = input.sections.map((s) => ({
+    section: s.section,
+    manifest: `${s.section}/manifest.json`,
+    items: s.items,
+    skippedItems: s.docsAndSheets,
+    docsAndSheets: s.docsAndSheets,
+    otherSkipped: 0,
+    errors: s.errors,
+  }));
+  const totals = { items: 0, docsAndSheets: 0, otherSkipped: 0, errors: 0 };
+  for (const s of sections) {
+    totals.items += s.items;
+    totals.docsAndSheets += s.docsAndSheets;
+    totals.errors += s.errors;
+  }
+  return {
+    exporterManifestVersion: manifest.exporterManifestVersion,
+    tool: manifest.tool,
+    createdAt: manifest.createdAt,
+    scope: [...input.scope],
+    cli: manifest.cli,
+    phase1: {
+      status: input.complete && totals.errors === 0 ? 'completed' : 'completed-with-errors',
+      takeoutExitCode: null,
+      startedAt: input.startedAt.toISOString(),
+      finishedAt: input.finishedAt.toISOString(),
+      cliVersion: input.version?.cliVersion ?? 'unknown',
+      sdkVersion: input.version?.sdkVersion ?? null,
+      included: sections.map((s) => s.section),
+      sections,
+      missingSectionManifests: [],
+      totals,
+    },
+    sharedWithMe: manifest.sharedWithMe,
+    trash: manifest.trash,
+    phase2: manifest.phase2,
   };
 }
 

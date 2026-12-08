@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { splitNodeUid } from './protonCli/manifest.js';
+import { joinRemotePath, splitRemotePath } from './protonCli/paths.js';
 
 /** Sections the user can include. The first four map to `takeout run --include`. */
 export const SECTIONS = [
@@ -17,6 +18,13 @@ export type Section = (typeof SECTIONS)[number];
 
 /** Default sections (PLAN.md 3.1): revisions, shared-with-me and trash are opt-in. */
 export const DEFAULT_SECTIONS: readonly Section[] = ['my-files', 'devices', 'photos'];
+
+/**
+ * Drive sections a `--path` may point into: the ones `filesystem download` supports (official CLI
+ * 0.9.0, commandFileSystemDownload.ts `SUPPORTED_REMOTE_PATH_TYPES`).
+ */
+export const SCOPE_SECTIONS = ['my-files', 'devices', 'shared-with-me'] as const;
+export type ScopeSection = (typeof SCOPE_SECTIONS)[number];
 
 /** Formats offered by the Docs editor's Download menu (PDF opens a print modal: excluded). */
 export const DOCS_FORMATS = ['docx', 'odt', 'html', 'txt', 'md'] as const;
@@ -54,6 +62,8 @@ export type Pace = z.infer<typeof PaceSchema>;
 export const ExportConfigSchema = z.strictObject({
   outDir: z.string().min(1),
   include: z.array(z.enum(SECTIONS)).min(1),
+  /** True when `--include` was given (a `--path` run warns that it ignores it, except trash). */
+  includeExplicit: z.boolean(),
   docsFormats: z.array(z.enum(DOCS_FORMATS)).min(1),
   sheetsFormats: z.array(z.enum(SHEETS_FORMATS)).min(1),
   pace: PaceSchema,
@@ -62,6 +72,11 @@ export const ExportConfigSchema = z.strictObject({
   logoutAfter: z.boolean(),
   ephemeralProfile: z.boolean(),
   dryRun: z.boolean(),
+  /**
+   * `--path`: limit the run to these Drive folders (or files), normalised by `parseScopePath`,
+   * duplicates and paths inside another given path removed. Empty: the whole account (takeout).
+   */
+  paths: z.array(z.string().min(2)),
   /** Dry run only: folder depth still listed below a section root (root = 0). */
   maxDepth: z.number().int().nonnegative().optional(),
   /** Check an existing export on disk (sidecar SHA-256, takeout files present). No network. */
@@ -181,6 +196,77 @@ export function parseUid(value: string): string {
   return uid;
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Validates and normalises one `--path` value: an absolute POSIX Drive path below `/my-files`,
+ * `/devices` or `/shared-with-me` (at least one segment below the section), without `.` or `..`
+ * segments or control characters. `\/` inside a name stays escaped; repeated and trailing slashes
+ * are removed. Returns the normalised path.
+ */
+export function parseScopePath(value: string): string {
+  const fail = (why: string) => new ConfigError(`invalid --path "${value}": ${why}`);
+  if (CONTROL_CHARS.test(value)) {
+    throw new ConfigError('invalid --path: it contains a control character');
+  }
+  if (!value.startsWith('/')) {
+    throw fail('expected an absolute Drive path such as /my-files/<folder>');
+  }
+  const segments = splitRemotePath(value);
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw fail('"." and ".." are not allowed');
+  }
+  const section = segments[0];
+  if (section === undefined || !(SCOPE_SECTIONS as readonly string[]).includes(section)) {
+    throw fail(
+      'it must start with /my-files/, /devices/ or /shared-with-me/ (the official CLI downloads ' +
+        'only from these)',
+    );
+  }
+  if (segments.length < 2) {
+    throw fail(
+      `it names the whole /${section} section; use --include ${section} for that, or name a ` +
+        'folder inside it',
+    );
+  }
+  const normalised = joinRemotePath(segments);
+  if (normalised === null) {
+    throw fail('a name ends with a backslash, which the official CLI cannot parse');
+  }
+  return normalised;
+}
+
+/**
+ * Removes duplicates and paths inside another given path (the outer one already covers them),
+ * keeping the order of first appearance. Compares segments as written (a UID segment and the
+ * name of the same folder are not recognised as equal). Pure.
+ */
+export function dedupeScopePaths(paths: readonly string[]): string[] {
+  const split = paths.map((p) => splitRemotePath(p));
+  const inside = (inner: readonly string[], outer: readonly string[]) =>
+    outer.length < inner.length && outer.every((segment, i) => inner[i] === segment);
+  const result: string[] = [];
+  paths.forEach((p, i) => {
+    const segments = split[i] ?? [];
+    if (result.includes(p)) return;
+    if (split.some((other) => inside(segments, other))) return;
+    result.push(p);
+  });
+  return result;
+}
+
+/**
+ * `--include` sections a `--path` run ignores: every explicitly given section except `trash`
+ * (the trash inventory still runs). Empty without `--path` or without `--include`. Pure.
+ */
+export function ignoredIncludes(
+  config: Pick<ExportConfig, 'paths' | 'include' | 'includeExplicit'>,
+): Section[] {
+  if (config.paths.length === 0 || !config.includeExplicit) return [];
+  return config.include.filter((section) => section !== 'trash');
+}
+
 /** Options as produced by commander (see src/program.ts). Unset flags are undefined. */
 export interface RawCliOptions {
   out?: string;
@@ -193,6 +279,7 @@ export interface RawCliOptions {
   logoutAfter?: boolean;
   ephemeralProfile?: boolean;
   dryRun?: boolean;
+  path?: string[];
   maxDepth?: number;
   verify?: boolean;
   limit?: number;
@@ -216,6 +303,7 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
   const candidate = {
     outDir: path.resolve(cwd, raw.out ?? DEFAULT_OUT_DIR),
     include: dedupe(include),
+    includeExplicit: raw.include !== undefined && raw.include.length > 0,
     docsFormats: dedupe(raw.docsFormats ?? DEFAULT_DOCS_FORMATS),
     sheetsFormats: dedupe(raw.sheetsFormats ?? DEFAULT_SHEETS_FORMATS),
     pace: raw.pace ?? DEFAULT_PACE,
@@ -224,6 +312,7 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     logoutAfter: raw.logoutAfter ?? false,
     ephemeralProfile: raw.ephemeralProfile ?? false,
     dryRun: raw.dryRun ?? false,
+    paths: dedupeScopePaths((raw.path ?? []).map((p) => parseScopePath(p))),
     ...(raw.maxDepth !== undefined ? { maxDepth: raw.maxDepth } : {}),
     verify: raw.verify ?? false,
     ...(raw.limit !== undefined ? { limit: raw.limit } : {}),

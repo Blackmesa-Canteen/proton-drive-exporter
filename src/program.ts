@@ -10,6 +10,7 @@ import {
   parseLimit,
   parseMaxDepth,
   parsePace,
+  parseScopePath,
   parseSections,
   parseSheetsFormats,
   parseUid,
@@ -37,6 +38,10 @@ function collectUids(value: string, previous: string[] = []): string[] {
   return [...previous, asArgParser(parseUid)(value)];
 }
 
+function collectPaths(value: string, previous: string[] = []): string[] {
+  return [...previous, asArgParser(parseScopePath)(value)];
+}
+
 function collectSections(value: string, previous: Section[] = []): Section[] {
   return [...previous, ...asArgParser(parseSections)(value)];
 }
@@ -57,6 +62,12 @@ export function createProgram(onRun: RunHandler = runExport): Command {
       '--include <section>',
       `section to export, repeatable: ${SECTIONS.join(', ')} (default: my-files, devices, photos)`,
       collectSections,
+    )
+    .option(
+      '--path <remote>',
+      'limit the run to this Drive folder (or file), repeatable, e.g. /my-files/Taxes, ' +
+        '/devices/<device>/<folder>, /shared-with-me/<item>; --include is then ignored except trash',
+      collectPaths,
     )
     .option(
       '--docs-formats <list>',

@@ -49,3 +49,41 @@ const LOCAL_GLOB_CHARS = /[*?[{]/;
 export function looksGlobbed(localPath: string): boolean {
   return LOCAL_GLOB_CHARS.test(localPath);
 }
+
+/**
+ * Splits a remote path into its segments the way the CLI reads them: `/` separates segments,
+ * `\/` is a literal `/` inside a name (paths.ts `splitPathSegments` counterpart of
+ * `joinPathSegments`). Empty segments (`//`, a leading or trailing `/`) are dropped. Pure.
+ */
+export function splitRemotePath(remotePath: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  for (let i = 0; i < remotePath.length; i += 1) {
+    const char = remotePath[i];
+    if (char === '\\' && remotePath[i + 1] === '/') {
+      current += '/';
+      i += 1;
+    } else if (char === '/') {
+      if (current.length > 0) segments.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current.length > 0) segments.push(current);
+  return segments;
+}
+
+/**
+ * Joins names into an absolute remote path, escaping `/` inside a name as `\/`. Returns null when
+ * a name cannot be written as a CLI path segment (see `escapeRemoteSegment`). Pure.
+ */
+export function joinRemotePath(segments: readonly string[]): string | null {
+  const escaped: string[] = [];
+  for (const segment of segments) {
+    const value = escapeRemoteSegment(segment);
+    if (value === null) return null;
+    escaped.push(value);
+  }
+  return `/${escaped.join('/')}`;
+}
