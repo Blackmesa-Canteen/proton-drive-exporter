@@ -61,6 +61,20 @@ describe('login prompt', () => {
       'Log in in the browser window at http://127.0.0.1:6080/vnc.html (password: abc), then press Enter',
     );
   });
+
+  it('points at the tab ./pde just opened when it opens the viewer by itself', () => {
+    const env = {
+      PDE_BROWSER_HINT: 'http://127.0.0.1:6080/vnc.html (password: abc)',
+      PDE_VIEWER_AUTO_OPEN: '1',
+    };
+    expect(loginPrompt(env)).toBe(
+      'Sign in in the tab that just opened (http://127.0.0.1:6080/vnc.html (password: abc) if it did not), then press Enter',
+    );
+    // Without a viewer there is no tab to point at.
+    expect(loginPrompt({ PDE_VIEWER_AUTO_OPEN: '1' })).toBe(
+      'Log in in the browser window, then press Enter',
+    );
+  });
 });
 
 describe('phase 2 browser notes', () => {
@@ -72,18 +86,22 @@ describe('phase 2 browser notes', () => {
     ]);
   });
 
-  it('container: the two safety lines, then where to sign in', () => {
+  it('container: when the tab opens, then the two safety lines', () => {
     expect(VIEWER_SAFETY_LINES).toEqual([
       'The browser runs inside the container on this machine; the viewer is reachable only from this machine, with a one-time password.',
       "Choosing 'remember me' keeps the login in the pde-browser volume on this disk; --logout-after removes it.",
     ]);
     expect(phase2BrowserNotes(false, { ...hint, PDE_VIEWER_AUTO_OPEN: '1' })).toEqual([
+      'The browser runs inside the container. Nothing pops up unless Proton asks you to sign in; ' +
+        'then a tab opens by itself. You can watch anytime at ' +
+        'http://127.0.0.1:6080/vnc.html (password: abc).',
       ...VIEWER_SAFETY_LINES,
-      'A tab with the viewer opens automatically; sign in there if Proton asks.',
     ]);
-    expect(phase2BrowserNotes(false, hint).at(-1)).toBe(
-      'Open the viewer (Browser window above); sign in there if Proton asks.',
-    );
+    expect(phase2BrowserNotes(false, hint)).toEqual([
+      'The browser runs inside the container. Open http://127.0.0.1:6080/vnc.html (password: abc) ' +
+        'to watch it; sign in there if Proton asks.',
+      ...VIEWER_SAFETY_LINES,
+    ]);
   });
 
   it('headless: nothing about a window', () => {

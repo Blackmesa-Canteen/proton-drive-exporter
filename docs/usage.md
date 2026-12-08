@@ -66,8 +66,9 @@ proton-drive-exporter --out ~/Exports/proton --skip-docs   # files only
 proton-drive-exporter --out ~/Exports/proton --only-docs   # Docs and Sheets only, later
 ```
 
-- After phase 1 the tool asks "Export N Docs/Sheets through the web editor?" and opens a browser
-  window. Each document is opened in the real Proton editor
+- After phase 1 the tool asks "Export N Docs/Sheets through the web editor?" and then opens a
+  browser window (in the container that window lives in the viewer, which opens in a tab only when
+  you need to sign in; see [container.md](container.md#the-viewer)). Each document is opened in the real Proton editor
   (`https://docs.proton.me/doc?type=doc|sheet&mode=open&volumeId=...&linkId=...`), and the tool
   clicks the document title menu, **Download**, and the chosen format. It clicks only once the
   editor header is shown (Proton renders it after the document is decrypted) and the status area
@@ -124,6 +125,16 @@ because headless Chromium identifies itself as headless. Once the profile holds 
 the run and tells you to run once interactively first. `--ephemeral-profile` uses a temporary
 profile instead (deleted at the end, so you log in every run). `--browser-channel chrome|msedge`
 drives an installed Chrome or Edge instead of Playwright's Chromium.
+
+In the container (`./pde`) the browser window is inside the container. Nothing pops up on your
+desktop unless Proton asks you to sign in: then a viewer tab opens by itself and the tool asks
+"Sign in in the tab that just opened (... if it did not), then press Enter". The viewer address is
+in the phase 2 panel if you want to watch the export at any time.
+
+A run that was killed hard can leave Chromium's lock files (`SingletonLock`, `SingletonCookie`,
+`SingletonSocket`) in the profile. The tool removes them before it starts the browser (this tool
+is the only user of its profile), except a lock held by a browser that is still running on this
+machine; then it says the profile is in use.
 
 ### Logging out (`--logout-after`)
 

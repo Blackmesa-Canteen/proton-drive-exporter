@@ -7,7 +7,8 @@
 #   - if the official CLI is not logged in, `proton-drive auth login` runs and prints Proton's
 #     sign-in URL to open in your own browser; the export continues once you have signed in;
 #   - if the run opens a browser, a virtual display and a web viewer start, and the viewer URL
-#     and password are printed once.
+#     and password are printed once; the tool raises $PDE_VIEWER_FLAG_FILE while it waits for a
+#     sign-in, which is what makes ./pde open the viewer tab.
 # `viewer` as the only argument starts just the display and viewer (used to test the image).
 set -euo pipefail
 umask 077
@@ -128,7 +129,12 @@ start_viewer() {
   x11vnc -display "$X_DISPLAY" -localhost -rfbport "$VNC_PORT" -rfbauth "$RUNTIME_DIR/vncpasswd" \
     -forever -shared -norc -noxdamage -quiet >"$RUNTIME_DIR/x11vnc.log" 2>&1 &
   PIDS+=("$!")
-  websockify --web /usr/share/novnc "0.0.0.0:$VIEWER_PORT" "127.0.0.1:$VNC_PORT" \
+  # noVNC is served from a writable copy on the tmpfs (a few MB) so the tool can put open.flag
+  # next to it: while that file exists, ./pde on the host opens the viewer tab (the tool raises it
+  # only when it asks you to sign in). Only web/ is served; the VNC password file stays outside it.
+  cp -R /usr/share/novnc "$RUNTIME_DIR/web"
+  export PDE_VIEWER_FLAG_FILE="$RUNTIME_DIR/web/open.flag"
+  websockify --web "$RUNTIME_DIR/web" "0.0.0.0:$VIEWER_PORT" "127.0.0.1:$VNC_PORT" \
     >"$RUNTIME_DIR/websockify.log" 2>&1 &
   PIDS+=("$!")
   wait_for 'the browser viewer (noVNC)' 15 curl -fsS -o /dev/null "http://127.0.0.1:$VIEWER_PORT/vnc.html"

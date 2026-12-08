@@ -472,3 +472,42 @@ M5 v0.1.0 release.
   with the new entrypoint in the dev image, where the fragment password auto-connects in headless
   Chromium (a wrong one is rejected). Not verified: a real login page against `loginFormSelector`,
   the real status test ids, `open`/`start` on macOS/Windows, the image rebuilt with these changes.
+
+2026-12-08, second real container run: stale profile lock, viewer tab on demand (not yet reviewed)
+- Stale lock: a run killed hard before the clean-shutdown fix left `SingletonLock` (symlink to
+  `<hostname>-<pid>`), `SingletonCookie` and `SingletonSocket` in the `pde-browser` profile;
+  Chromium treats a lock from another host name as live, so every new container refused to start.
+  `clearStaleProfileLocks` (profile.ts) runs before `launchPersistentContext`: `rm` without
+  recursion (never follows a link), debug log of what it removed, failures only logged. Deviation
+  from the brief: a lock whose host name is this machine's and whose PID is alive is kept (a second
+  native run started by mistake must not share the profile); every other lock is removed.
+- `launchErrorMessage`: "not installed" only for `Executable doesn't exist` and (for
+  `--browser-channel`) `Chromium distribution '...' is not found`; "profile appears to be in use"
+  gets lock advice; otherwise the first meaningful line (no `browserType.*:` prefix, no call log,
+  no colour codes or box characters, at most 200 chars).
+- Viewer on demand: the entrypoint copies `/usr/share/novnc` to `$RUNTIME_DIR/web` (tmpfs), serves
+  that, and exports `PDE_VIEWER_FLAG_FILE=$RUNTIME_DIR/web/open.flag`. `src/tui/viewerFlag.ts`
+  writes it (ISO timestamp) around the login prompt and removes it when the prompt settles
+  (also on throw; write errors are logged at debug and never stop the run). `scripts/pde` polls
+  `/open.flag` once a second, opens the viewer on the first 200, re-arms after a 404, and stops
+  when the wrapper's own PID is gone (no 30-minute cap any more).
+- Wording: confirm prompt without the browser sentence; container panel line "The browser runs
+  inside the container. Nothing pops up unless ..." before the two safety lines; login prompt
+  "Sign in in the tab that just opened (<hint> if it did not) ..." with `PDE_VIEWER_AUTO_OPEN=1`.
+  Deviations: the "Browser window" panel row is dropped because the note now carries the address;
+  without auto-open (`PDE_NO_AUTO_OPEN=1`) the note reads "Open <hint> to watch it; sign in there
+  if Proton asks."
+- Verified: unit tests (lock files as two dangling symlinks and a live Unix socket; a lock symlink
+  pointing at a real file outside the profile, which survives); with Playwright's full Chromium
+  (new headless, `channel: 'chromium'`) and a planted `c5421ad6f869-51` lock, the raw launch fails
+  with "profile appears to be in use" (the old classifier said "not installed"), and the tool's
+  `openBrowserSession` starts after removing all three files. `scripts/pde` with a fake podman, a
+  fake `xdg-open` and a Python stand-in viewer: no tab while the viewer is up without a flag, one
+  tab per flag (two flags, two tabs), none with `PDE_NO_AUTO_OPEN=1`, the address printed per flag
+  without an opener, no watcher left after exit.
+- Not verified: the entrypoint in a rebuilt image (no podman here; `bash -n` and shellcheck only),
+  that websockify answers 404 for a missing `open.flag` (expected: it serves `--web` with Python's
+  `SimpleHTTPRequestHandler`). Observed: Playwright's headless shell ignores the profile lock;
+  only full Chromium (the container's headed run) honours it.
+- Follow-up: the panel's container note and the first safety line both start with "The browser
+  runs inside the container"; consider merging them.

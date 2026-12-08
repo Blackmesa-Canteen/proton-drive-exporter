@@ -109,6 +109,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `exporter-manifest.json`: new `phase2.status` `in-progress`, written before the first document
   and after every document, so the manifest always lists what is finished (format version
   unchanged).
+- Container: the viewer tab no longer opens as soon as the viewer starts. It opens only when the
+  tool asks you to sign in: the tool writes `open.flag` next to the viewer
+  (`PDE_VIEWER_FLAG_FILE`, noVNC is now served from a tmpfs copy) while the sign-in prompt is
+  shown, and `./pde` opens one tab per flag. The login prompt then says "Sign in in the tab that
+  just opened (... if it did not), then press Enter".
+- Phase 2 wording: the confirm prompt is "Export N Docs/Sheets through the web editor?"; the
+  panel says where the browser runs and when a tab opens, and carries the viewer address (the
+  separate "Browser window" row is gone).
 
 ### Fixed
 
@@ -116,6 +124,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pass through `account.proton.me` (a spinner, no form) on navigation, and any login URL counted as
   "login required". Now a login URL counts at once only with a visible sign-in form, otherwise
   only after it stays there for 20 s (`loginGraceMs`); the same rule applies after readiness.
+- A run killed hard left Chromium's lock files (`SingletonLock`, `SingletonCookie`,
+  `SingletonSocket`) in the persistent profile, and the browser then refused to start in every
+  later container run (each container has a new host name, so the lock never looks stale). The
+  tool now removes them before it starts the browser, except a lock held by a browser still
+  running on this machine.
+- A browser that did not start was reported as "browser not installed" whenever the error
+  mentioned "install". Now only Playwright's missing-executable wording means not installed; a
+  locked profile gets its own advice; anything else shows the error's first line.
 - Ctrl-C during phase 2 left `exporter-manifest.json` from the previous run. Phase 2 now records
   `aborted` ("interrupted by the user") with the documents finished so far and exits with code
   130, also when the interactive spinner turns Ctrl-C into an exit of its own.

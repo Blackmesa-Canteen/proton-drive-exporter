@@ -73,7 +73,6 @@ import { equivalentCommand } from './tui/command.js';
 import { isInteractive } from './tui/interactive.js';
 import {
   LOGIN_NEEDS_HEADED_MESSAGE,
-  browserWindowHint,
   loginPrompt,
   phase2BrowserNotes,
   Phase2Tally,
@@ -89,6 +88,7 @@ import {
   type WalkProgress,
 } from './tui/progress.js';
 import { getSymbols } from './tui/symbols.js';
+import { withViewerFlag } from './tui/viewerFlag.js';
 import { renderWelcome } from './tui/welcome.js';
 import { writeJsonAtomic } from './util/fs.js';
 import { createLogger, type Logger } from './util/logger.js';
@@ -591,13 +591,11 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     return manifest;
   }
   const partial = selected.length < queue.length;
-  const browser = config.headless
-    ? 'A headless browser will start.'
-    : 'A browser window will open.';
   const what = partial
     ? `${selected.length} of the ${queue.length} queued Docs/Sheets (--limit/--uid)`
     : `${queue.length} Docs/Sheets`;
-  if (!(await ui.confirm(`Export ${what} through the web editor? ${browser}`))) {
+  // No word about a browser window here: in the container nothing opens until a sign-in is needed.
+  if (!(await ui.confirm(`Export ${what} through the web editor?`))) {
     ui.warn('Docs and Sheets not exported; run again with --only-docs to export them later.');
     return manifest;
   }
@@ -607,7 +605,6 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     `Sheets formats  ${config.sheetsFormats.join(', ')}`,
     `Pause           ${config.pace.minSeconds}-${config.pace.maxSeconds} s between documents`,
     `Browser profile ${config.ephemeralProfile ? 'temporary (removed at the end)' : defaultProfileDir()}`,
-    ...(browserWindowHint() !== undefined ? [`Browser window  ${browserWindowHint()}`] : []),
     '',
     'One document at a time. The browser only opens each document and clicks its Download menu;',
     'it never types.',
@@ -671,7 +668,11 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
           throw new LoginRequiredError(LOGIN_NEEDS_HEADED_MESSAGE);
         }
         progress.pause();
-        const loggedIn = await ui.confirm(loginPrompt(), 'Continue', 'Stop');
+        // In the container this makes ./pde open the viewer tab, until the prompt is answered.
+        const loggedIn = await withViewerFlag(() => ui.confirm(loginPrompt(), 'Continue', 'Stop'), {
+          now: ctx.now,
+          onError: (error) => logger.debug({ error: String(error) }, 'viewer flag not updated'),
+        });
         progress.resume();
         if (!loggedIn) throw new LoginRequiredError('Login cancelled; phase 2 stopped.');
       },

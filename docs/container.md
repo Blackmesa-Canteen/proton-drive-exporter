@@ -14,11 +14,11 @@ chmod +x pde
 `./pde` passes every argument unchanged to the tool (see [usage.md](usage.md)); with no argument it
 runs a full export. Two environment variables change its behaviour:
 
-| Variable           | Default                                                       |
-| ------------------ | ------------------------------------------------------------- |
-| `PDE_IMAGE`        | `ghcr.io/blackmesa-canteen/proton-drive-exporter:latest`      |
-| `PDE_EXPORT_DIR`   | `./proton-drive-export`                                       |
-| `PDE_NO_AUTO_OPEN` | unset; `1` stops `./pde` from opening the viewer in a browser |
+| Variable           | Default                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `PDE_IMAGE`        | `ghcr.io/blackmesa-canteen/proton-drive-exporter:latest`               |
+| `PDE_EXPORT_DIR`   | `./proton-drive-export`                                                |
+| `PDE_NO_AUTO_OPEN` | unset; `1` stops `./pde` from opening the viewer when you must sign in |
 
 ## What happens in a run
 
@@ -52,9 +52,10 @@ runs a full export. Two environment variables change its behaviour:
    `--help`, `--version` or `--headless`) the entrypoint starts a virtual display and a web
    viewer, and prints once:
    `Browser window: open http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale#password=... (password: ...)`.
-   `./pde` opens that address in your default browser by itself once the viewer answers (see
-   [The viewer](#the-viewer)). Use it to watch the export and to log in to the Proton web editor
-   (including two-factor) when the tool asks you to.
+   Nothing opens by itself at that point. Only when the tool asks you to sign in to the Proton web
+   editor does `./pde` open that address in your default browser (see
+   [The viewer](#the-viewer)); sign in there (including two-factor) and press Enter in the
+   terminal. Open the address yourself whenever you want to watch the export.
 4. **Export.** The tool runs with `--out /data/export` unless you pass `--out` yourself.
 
 Logging out is the tool's own `--logout-after`: it runs `proton-drive auth logout` (removes the
@@ -104,17 +105,28 @@ The tool itself never reads either.
   machine, with a one-time password. Choosing 'remember me' keeps the login in the pde-browser
   volume on this disk; --logout-after removes it.
 
-### Opening the viewer automatically
+### Opening the viewer when you are needed
 
-`./pde` makes the one-time viewer password itself (8 letters and digits from `/dev/urandom`) and
-hands it to the container as `PDE_VIEWER_PASSWORD` (by name, so it never appears on a command
-line); the entrypoint uses it, or makes its own when the variable is not set. Before starting the
-container, `./pde` starts a small background watcher that asks `http://127.0.0.1:6080/vnc.html`
-once a second (quietly, for up to 30 minutes). When the viewer first answers, the watcher opens
-`http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale#password=<pw>` with `xdg-open`
-(Linux), `open` (macOS) or `start` (Git Bash on Windows), or prints that address when none of
-these exists. It never reads the container's output, and it is stopped when the container exits.
-`PDE_NO_AUTO_OPEN=1` turns it off; without `curl` on the host it is off too.
+The viewer tab opens only when the tool needs you, that is when it asks you to sign in; a run
+whose browser profile is already signed in opens nothing.
+
+- The entrypoint serves noVNC from a copy on the container's tmpfs (`$RUNTIME_DIR/web`, a few MB)
+  instead of `/usr/share/novnc`, and tells the tool its path as
+  `PDE_VIEWER_FLAG_FILE=$RUNTIME_DIR/web/open.flag`. The VNC password file is outside that folder.
+- While the tool shows its sign-in prompt, it writes that file (content: a timestamp), so
+  `http://127.0.0.1:6080/open.flag` answers 200; it removes the file when you answer the prompt.
+- `./pde` makes the one-time viewer password itself (8 letters and digits from `/dev/urandom`) and
+  hands it to the container as `PDE_VIEWER_PASSWORD` (by name, so it never appears on a command
+  line); the entrypoint uses it, or makes its own when the variable is not set.
+- Before starting the container, `./pde` starts a small background watcher that asks
+  `http://127.0.0.1:6080/open.flag` once a second (quietly). The first time it answers 200, the
+  watcher opens `http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale#password=<pw>` with
+  `xdg-open` (Linux), `open` (macOS) or `start` (Git Bash on Windows), or prints that address when
+  none of these exists. It opens again only after the flag was gone (404) and comes back, so each
+  sign-in request opens at most one tab. It never reads the container's output, and it stops when
+  `./pde` exits.
+- `PDE_NO_AUTO_OPEN=1` turns the watcher off; without `curl` on the host it is off too. The sign-in
+  prompt then names the viewer address instead of a tab.
 
 noVNC 1.7.0 still honours a `password` setting from the address (checked in the image:
 `app/ui.js` `initSetting('password')` reads it through `getConfigVar`, the fragment before the

@@ -8,13 +8,14 @@
 #
 # PDE_IMAGE         image to run (default ghcr.io/blackmesa-canteen/proton-drive-exporter:latest)
 # PDE_EXPORT_DIR    output folder on this machine (default ./proton-drive-export)
-# PDE_NO_AUTO_OPEN  1: do not open the browser viewer in a tab by itself
+# PDE_NO_AUTO_OPEN  1: do not open the browser viewer in a tab when the tool asks you to sign in
 #
 # See docs/container.md.
 set -euo pipefail
 
 readonly IMAGE="${PDE_IMAGE:-ghcr.io/blackmesa-canteen/proton-drive-exporter:latest}"
 readonly VIEWER_ROOT='http://127.0.0.1:6080/vnc.html'
+readonly VIEWER_FLAG='http://127.0.0.1:6080/open.flag'
 
 die() {
   printf 'pde: %s\n' "$*" >&2
@@ -80,25 +81,30 @@ opts+=(-e PDE_VIEWER_PASSWORD)
 # only listens on 127.0.0.1. The entrypoint prints the same URL.
 viewer_url="${VIEWER_ROOT}?autoconnect=1&resize=scale#password=${PDE_VIEWER_PASSWORD}"
 
-# Opens the viewer in the default browser once it answers. Polls quietly, never reads the
-# container's output (with -t that is one merged pty stream).
-open_viewer_when_ready() {
-  local tries=1800 opener=''
+# Opens the viewer in the default browser when the tool needs you: while it waits for a sign-in,
+# it puts open.flag next to the viewer, so http://127.0.0.1:6080/open.flag answers 200. Each flag
+# opens one tab; after the flag is gone (404) the next one opens a tab again. Polls quietly once a
+# second, never reads the container's output (with -t that is one merged pty stream), and stops
+# with this script.
+open_viewer_on_request() {
+  local opener='' code armed=1
   case "$(uname -s)" in
     Darwin) opener=open ;;
     MINGW* | MSYS* | CYGWIN*) opener=start ;;
     *) opener=xdg-open ;;
   esac
   command -v "$opener" >/dev/null 2>&1 || opener=''
-  # The engine binds the port first; a viewer left over from another run answers at once.
-  sleep 1
-  while ((tries-- > 0)); do
-    if curl -fsS -o /dev/null --max-time 2 "$VIEWER_ROOT" 2>/dev/null; then
+  # $$ is this script, also in the background subshell: stop when it is gone.
+  while kill -0 "$$" 2>/dev/null; do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "$VIEWER_FLAG" 2>/dev/null || true)"
+    if [[ "$code" == 200 && "$armed" == 1 ]]; then
+      armed=0
       if [[ -n "$opener" ]]; then
         "$opener" "$viewer_url" </dev/null >/dev/null 2>&1 || opener=''
       fi
       if [[ -z "$opener" ]]; then printf '\npde: open the browser viewer: %s\n' "$viewer_url" >&2; fi
-      return 0
+    elif [[ "$code" == 404 ]]; then
+      armed=1
     fi
     sleep 1
   done
@@ -112,7 +118,7 @@ stop_watcher() {
 if [[ "${PDE_NO_AUTO_OPEN:-0}" != 1 && "${PDE_SHELL:-0}" != 1 ]] && command -v curl >/dev/null 2>&1; then
   opts+=(-e PDE_VIEWER_AUTO_OPEN=1)
   trap stop_watcher EXIT
-  open_viewer_when_ready &
+  open_viewer_on_request &
   watcher=$!
 fi
 

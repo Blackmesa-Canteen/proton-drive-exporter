@@ -38,8 +38,9 @@ export const VIEWER_SAFETY_LINES: readonly string[] = [
 ];
 
 /**
- * The `scripts/pde` wrapper opens the viewer in a browser tab on the host and says so with
- * `PDE_VIEWER_AUTO_OPEN=1` (not set with `PDE_NO_AUTO_OPEN=1`).
+ * The `scripts/pde` wrapper opens the viewer in a browser tab on the host when the tool asks the
+ * user to sign in (see `viewerFlag.ts`), and says so with `PDE_VIEWER_AUTO_OPEN=1` (not set with
+ * `PDE_NO_AUTO_OPEN=1`).
  */
 export function viewerAutoOpens(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.PDE_VIEWER_AUTO_OPEN === '1';
@@ -51,24 +52,28 @@ export function phase2BrowserNotes(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   if (headless) return [];
-  if (browserWindowHint(env) === undefined) {
+  const hint = browserWindowHint(env);
+  if (hint === undefined) {
     return [
       'A browser window opens on this desktop with its own profile; sign in there if Proton asks.',
     ];
   }
   return [
-    ...VIEWER_SAFETY_LINES,
     viewerAutoOpens(env)
-      ? 'A tab with the viewer opens automatically; sign in there if Proton asks.'
-      : 'Open the viewer (Browser window above); sign in there if Proton asks.',
+      ? 'The browser runs inside the container. Nothing pops up unless Proton asks you to sign ' +
+        `in; then a tab opens by itself. You can watch anytime at ${hint}.`
+      : `The browser runs inside the container. Open ${hint} to watch it; sign in there if ` +
+        'Proton asks.',
+    ...VIEWER_SAFETY_LINES,
   ];
 }
 
 /** Shown before phase 2 asks the user to log in (interactive, headed only). */
 export function loginPrompt(env: NodeJS.ProcessEnv = process.env): string {
   const hint = browserWindowHint(env);
-  return hint === undefined
-    ? 'Log in in the browser window, then press Enter'
+  if (hint === undefined) return 'Log in in the browser window, then press Enter';
+  return viewerAutoOpens(env)
+    ? `Sign in in the tab that just opened (${hint} if it did not), then press Enter`
     : `Log in in the browser window at ${hint}, then press Enter`;
 }
 
