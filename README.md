@@ -55,6 +55,7 @@ Shown with `./pde`; with Node, use `node dist/cli.js --out <dir>` instead.
 ./pde --dry-run --max-depth 2       # count files, Docs and Sheets; downloads nothing
 ./pde --only-docs --limit 2         # first real test: export two Docs/Sheets from that dry run
 ./pde                               # full export: files first, then Docs and Sheets
+./pde --path /my-files/Taxes        # only this Drive folder (repeatable), files and Docs/Sheets
 ./pde --verify                      # check the export on disk, offline
 ./pde --logout-after                # export, then remove the CLI session and browser profile
 ```

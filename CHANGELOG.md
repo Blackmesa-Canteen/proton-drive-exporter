@@ -85,8 +85,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   panel (downloads are written unencrypted to the output folder), and at the end of a run that
   exported files (keep them on an encrypted disk).
 
+- `--path <remote>` (repeatable) limits a run to the given Drive folders or files below
+  `/my-files`, `/devices` or `/shared-with-me`. Phase 1 then resolves each path with
+  `filesystem info`, lists it one folder at a time, downloads it with
+  `filesystem download -f skip -d merge` into the folder a full takeout would use, and merges
+  `<out>/<section>/manifest.json` (entries keyed by ID, earlier entries kept, `scope` added) so
+  scoped runs can be repeated or extended and `--verify` covers them. `exporter-manifest.json`
+  gets an optional `scope` (format version unchanged). `--include` is ignored with `--path`
+  (with a warning) except `trash`. `--dry-run --path` walks only those folders (`--max-depth`
+  relative to each path) and `--only-docs --path` exports only the queued documents inside them.
+  The phase 1 panel and summary show the scope; the equivalent command line includes `--path`.
+- Real (redacted) output of `filesystem info`/`filesystem list` for a test folder, including file
+  nodes and a converted Doc and Sheet, in `test/fixtures/real/`.
+
 ### Changed
 
+- The container's phase 2 panel no longer says "The browser runs inside the container" twice:
+  the first safety line now only says that the viewer is reachable from this machine only, with
+  a one-time password.
 - README shortened; the detail moved to `docs/usage.md` and `docs/container.md`.
 - Node schemas follow the shapes verified against the official CLI 0.9.0: `keyAuthor`,
   `nameAuthor`, `directRole`, `ownedBy`, lowercase `type`, `isShared`, `isSharedByUrl`,

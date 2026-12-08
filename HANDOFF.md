@@ -292,8 +292,10 @@ Still unverified after M3 (need a real account with such data, or a real downloa
       `<out>/shared-with-me/<local name>/<sanitised root name>/...`), and what its `--json`
       summary on stdout looks like. Phase 2 places shared Docs/Sheets at that predicted path.
 - [ ] Shape of trashed nodes (`trashTime`? sizes?) in `/trash` and `/photos-trash` listings.
-- [ ] File-node fields (`activeRevision.claimedSize` etc.): the dry run byte totals and the
-      trash inventory sizes rely on the SDK type only.
+- [x] File-node fields (`activeRevision.claimedSize` etc.): verified 2026-12-08 on
+      `/my-files/pde-test` (section 6, `--path` entry): regular files carry
+      `activeRevision.claimedSize` and `totalStorageSize`; Docs/Sheets carry no `claimedSize`.
+      Trashed nodes are still unverified.
 - [ ] Takeout per-file manifest and section manifest contents in a real takeout (source-read
       only); `--verify` treats an unknown per-file manifest shape as existence-only.
 - [ ] Wall time per CLI call: measured ~4-8 s per invocation by the owner (Bun start-up plus
@@ -510,4 +512,51 @@ M5 v0.1.0 release.
   `SimpleHTTPRequestHandler`). Observed: Playwright's headless shell ignores the profile lock;
   only full Chromium (the container's headed run) honours it.
 - Follow-up: the panel's container note and the first safety line both start with "The browser
-  runs inside the container"; consider merging them.
+  runs inside the container"; consider merging them. (Done in the `--path` entry below.)
+
+2026-12-08, scoped export `--path` (not yet reviewed)
+- Added: `--path <remote>` (repeatable; `parseScopePath`: absolute, below `/my-files`, `/devices`
+  or `/shared-with-me`, at least one segment below the section, no `.`/`..`, no control
+  characters, `\/` kept escaped, repeated and trailing slashes dropped; `dedupeScopePaths` drops
+  duplicates and paths inside another given path). With `--path`, phase 1 is
+  `src/takeout/scoped.ts` instead of takeout: `filesystem info` per path (folder, file, or a
+  Doc/Sheet that goes straight to the queue), the shared walker `walkFolder` below it (UID
+  segments, 200 ms between all CLI calls, one in flight), `filesystem download -f skip -d merge
+  <remote> <out>/<section>/<local parent>/` (local names via `cliLocalSegment`; shared roots use
+  the `containerSegment(name)/name` layout of `--include shared-with-me`, without the duplicate
+  suffix), then `<out>/<section>/manifest.json` merged (`mergeSectionManifest`: items/skippedItems
+  keyed by uid, other entries and fields kept, errors inside this run's roots replaced, `scope`
+  accumulates, `exporterScopedManifestVersion: 1`; an unreadable existing file is left alone and
+  reported). Items are recorded only for targets whose download exited 0. A UID segment above the
+  target is resolved to its name with one more `filesystem info`; if that fails the path is
+  refused. A local folder containing `*?[{` is refused (the CLI would glob it).
+  `exporter-manifest.json` gets optional `scope` and a phase 1 built from the scoped run
+  (`takeoutExitCode: null`, `included` = sections of the scope), version stays 1. `--include` is
+  ignored with `--path` (warning when given explicitly, new config field `includeExplicit`) except
+  `trash`. `--dry-run --path` (`scopedDryRun`, `--max-depth` from each path), `--only-docs --path`
+  (queue filtered by predicted local prefix; UID paths cannot be matched without the CLI and are
+  warned about), `--verify` reads scoped section manifests even without a takeout run manifest and
+  warns that it ignores `--path`. TUI: phase 1 panel "Phase 1: selected folders only" with
+  `Scope`, one line per path in the summary, `Scope:` in the phase 1 and dry-run summaries,
+  `--path` in the equivalent command (only `--include trash` kept). Also: the container phase 2
+  panel no longer repeats "The browser runs inside the container" (the safety line now starts
+  with "The viewer is reachable only from this machine"), and the takeout panel's `Then` row is
+  aligned.
+- Verified with real read-only calls (four, sequential, about 3 s each, exit 0, empty stderr), on
+  the maintainer's throwaway folder only: `filesystem info /my-files/pde-test --json`,
+  `filesystem list /my-files/pde-test --json`, `filesystem list /my-files/pde-test/office --json`,
+  `filesystem list /my-files/pde-test/deep/level1/level2 --json`. Name paths below `/my-files`
+  resolve, four levels deep too; `info` prints one object with `parentUid`. First real file nodes:
+  `mediaType`, `totalStorageSize`, `activeRevision{claimedSize, storageSize, claimedDigests, ...}`.
+  The converted Doc and Sheet in `office` (1 Doc, 1 Sheet seen) have `type: "file"` and
+  `mediaType` `application/vnd.proton.doc` / `application/vnd.proton.sheet`, an `activeRevision`
+  without `claimedSize` (`storageSize` 0). Redacted copies in `test/fixtures/real/` (names inside
+  pde-test kept).
+- Not verified: any real `filesystem download` (where exactly it writes, its `--json` stdout, its
+  exit code when `-f skip` skips files), `/devices/<device>` paths (that the device root's node
+  name equals the device name: the local folder of a device root follows the node name the CLI
+  uses for the download), `/shared-with-me/...` paths, `\/` escaping against the real CLI, and the
+  interactive panels (tested through the non-interactive output only).
+- Deviations: `--verify` ignores `--path` (whole folder, with a warning). `.` segments are refused
+  rather than collapsed. The phase 2 queue in `exporter-manifest.json` holds only the current
+  run's paths (the section manifests accumulate; the exporter manifest describes one run).

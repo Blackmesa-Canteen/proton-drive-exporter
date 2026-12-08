@@ -54,9 +54,44 @@ proton-drive-exporter --out ~/Exports/proton --dry-run
 - With `--non-interactive` (or when stdin is not a terminal) there are no prompts; the result is
   printed as JSON on stdout and human-readable text goes to stderr, including a progress line at
   most every 5 seconds (counts only, never names). The exit code is 1 when preflight fails,
-  takeout reported errors, a shared item could not be downloaded, a trash listing failed, or a Doc
-  or Sheet failed to export.
+  takeout reported errors, a `--path` was not found or not fully downloaded, a shared item could
+  not be downloaded, a trash listing failed, or a Doc or Sheet failed to export.
 - An interactive run ends by printing the equivalent `--non-interactive` command line.
+
+## Only some folders (`--path`)
+
+```sh
+proton-drive-exporter --out ~/Exports/proton --path /my-files/Taxes --path '/devices/Laptop/Work'
+```
+
+- `--path <remote>` (repeatable) limits the whole run to the given Drive folders (or single files):
+  an absolute path below `/my-files`, `/devices/<device>` or `/shared-with-me/<item>`, as the
+  official CLI writes it. A `/` inside a name is written `\/`; a node UID may replace a folder name
+  below the section root. `.` and `..` are refused, trailing slashes are dropped, and a path inside
+  another given path is dropped too.
+- Phase 1 then does not run `takeout run` (it has no path option). For each path the tool resolves
+  it with `filesystem info`, lists its folders one at a time (the same pace as the dry run), and
+  downloads it with `proton-drive filesystem download -f skip -d merge` into the folder a full
+  export would use: `/my-files/Taxes` lands in `<out>/my-files/Taxes/`,
+  `/devices/Laptop/Work` in `<out>/devices/Laptop/Work/`, a shared item in
+  `<out>/shared-with-me/<name>/<name>/`. Docs and Sheets inside go to phase 2 and land next to
+  them. A Doc or Sheet given directly goes straight to phase 2.
+- `<out>/<section>/manifest.json` is merged, not replaced: entries are keyed by ID, entries from
+  a full takeout or an earlier `--path` run are kept, and `scope` lists every path merged so far.
+  So you can run `--path` again (only missing files are fetched) or add more folders later, and
+  `--verify` checks them. `exporter-manifest.json` records the paths of the run in `scope`; its
+  phase 2 queue holds the Docs and Sheets of this run's paths only.
+- `--include` is ignored with `--path` (a warning names what was ignored), except `trash`: the
+  trash inventory still runs. Items shared with you are exported only through a
+  `/shared-with-me/...` path.
+- `--dry-run --path` lists only those folders; `--max-depth` counts from each path (the path itself
+  is depth 0). `--skip-docs`, `--limit` and `--uid` work as usual. `--only-docs --path` exports
+  only the queued Docs and Sheets inside the given folders (a path that uses a UID instead of a
+  name cannot be matched without the CLI and selects nothing). `--verify` always checks the whole
+  output folder.
+- The CLI would read `*`, `?`, `[` or `{` in the local folder as a pattern, so a path whose local
+  parent folder (or `--out`) contains one of them is not downloaded; give its parent with `--path`
+  instead.
 
 ## Phase 2: Docs and Sheets
 
@@ -195,6 +230,7 @@ official CLI and web app identify themselves as usual.
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `--out <dir>`                                  | output folder (default `./proton-drive-export`; `/data/export` in the container)                              |
 | `--include <section>`                          | repeatable: `my-files`, `devices`, `photos`, `revisions`, `shared-with-me`, `trash` (default the first three) |
+| `--path <remote>`                              | repeatable: only these Drive folders, e.g. `/my-files/Taxes`; `--include` then ignored except `trash`         |
 | `--docs-formats <list>`                        | Docs formats: `docx`, `odt`, `html`, `txt`, `md` (default `docx`)                                             |
 | `--sheets-formats <list>`                      | Sheets formats: `xlsx`, `csv`, `tsv` (default `xlsx`)                                                         |
 | `--pace <min>-<max>`                           | random pause between documents in seconds, minimum 1 (default `2-5`)                                          |
