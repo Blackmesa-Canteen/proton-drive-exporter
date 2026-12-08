@@ -66,7 +66,9 @@ ensure_session_store() {
   private_dir "$GNUPGHOME"
   private_dir "$PROTON_DRIVE_CACHE_DIR"
   if [[ -f "$PASSWORD_STORE_DIR/.gpg-id" ]]; then return; fi
-  if ! gpg --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:'; then
+  # Not `gpg ... | grep -q`: grep -q exits on the first match, gpg can then die of SIGPIPE and,
+  # with pipefail, an existing key would look absent (SC2337).
+  if ! grep -q '^sec:' <<<"$(gpg --batch --list-secret-keys --with-colons 2>/dev/null || true)"; then
     if ! out="$(gpg --batch --pinentry-mode loopback --passphrase '' \
       --quick-gen-key 'proton-drive-exporter container session <pde@localhost>' \
       default default never 2>&1)"; then
@@ -74,7 +76,8 @@ ensure_session_store() {
       die "could not create the GPG key for the session store in $GNUPGHOME"
     fi
   fi
-  fpr="$(gpg --batch --list-secret-keys --with-colons 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+  # awk reads to the end (no `exit`) for the same SIGPIPE reason.
+  fpr="$(gpg --batch --list-secret-keys --with-colons 2>/dev/null | awk -F: '$1 == "fpr" && !done { print $10; done = 1 }')"
   [[ -n "$fpr" ]] || die "could not read the GPG key fingerprint from $GNUPGHOME"
   if ! out="$(pass init "$fpr" 2>&1)"; then
     printf '%s\n' "$out" >&2
@@ -124,9 +127,12 @@ start_viewer() {
     password="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-8)"
   fi
   unset PDE_VIEWER_PASSWORD
-  x11vnc -storepasswd "$password" "$RUNTIME_DIR/vncpasswd" >/dev/null 2>&1
+  # The password goes to x11vnc in a file (0600 under umask 077, in the 0700 runtime folder) that
+  # x11vnc deletes after reading it (`rm:`), never as a command-line argument: process arguments
+  # are readable by every user of the host through /proc.
+  printf '%s\n' "$password" >"$RUNTIME_DIR/vncpasswd"
   # x11vnc listens on 127.0.0.1 inside the container only; websockify is the one published port.
-  x11vnc -display "$X_DISPLAY" -localhost -rfbport "$VNC_PORT" -rfbauth "$RUNTIME_DIR/vncpasswd" \
+  x11vnc -display "$X_DISPLAY" -localhost -rfbport "$VNC_PORT" -passwdfile "rm:$RUNTIME_DIR/vncpasswd" \
     -forever -shared -norc -noxdamage -quiet >"$RUNTIME_DIR/x11vnc.log" 2>&1 &
   PIDS+=("$!")
   # noVNC is served from a writable copy on the tmpfs (a few MB) so the tool can put open.flag
@@ -174,7 +180,7 @@ main() {
   local args=("$@") arg
   local has_out=0
   for arg in "$@"; do
-    case "$arg" in --out | --out=*) has_out=1 ;; esac
+    case "$arg" in --out | --out=*) has_out=1 ;; *) ;; esac
   done
   if ((!has_out)); then args=(--out "$EXPORT_DIR" "${args[@]}"); fi
 

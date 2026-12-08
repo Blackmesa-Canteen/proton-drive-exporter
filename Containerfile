@@ -1,8 +1,9 @@
 # proton-drive-exporter container image. Works with `podman build` and `docker build`.
 # See docs/container.md for how it is used and why it is built this way.
 
-# Base image: node:22-bookworm-slim, pinned to its multi-arch index digest (resolved 2026-12-08,
-# Node 22.23.5). Dependabot or a manual `podman pull` + `podman image inspect` refreshes it.
+# Base image: node:26-bookworm-slim, pinned to its multi-arch index digest (Node 26.14.0 when
+# checked on 2026-12-08). Dependabot or a manual `podman pull` + `podman image inspect` refreshes
+# it; most OS-package CVEs reported by image scanners are fixed only by such a refresh.
 
 # ---------------------------------------------------------------------------------------------
 # Build: compile TypeScript, then install production dependencies only into a clean folder.
@@ -104,7 +105,13 @@ RUN set -eu; \
 COPY container/pde-entrypoint /usr/local/bin/pde-entrypoint
 
 # The node image already has uid/gid 1000 as "node"; rename it to pde.
+# Hardening: npm (and the npx/corepack shims, if present) is not used at runtime and only adds
+# attack surface and scanner findings; setuid/setgid bits are removed because nothing in this
+# image may gain privileges (the wrapper also sets no-new-privileges and drops all capabilities).
 RUN chmod 0755 /usr/local/bin/pde-entrypoint \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && usermod -l pde -d /home/pde -m node \
     && groupmod -n pde node \
     && mkdir -p /data/export /data/session /data/browser \

@@ -3,22 +3,52 @@
 The container image bundles everything the tool needs: Node.js, the tool, Playwright's Chromium,
 and Proton's official `proton-drive` CLI (downloaded at build time and checked against the SHA-512
 pinned in `cli-checksums.json`; the build fails on a mismatch). You need only podman or Docker and
-the wrapper script `scripts/pde`.
+the wrapper script `scripts/pde`, which every release also publishes as the asset `pde`.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Blackmesa-Canteen/proton-drive-exporter/main/scripts/pde
+v=0.1.0   # the release you want
+base="https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases/download/v$v"
+curl -fsSLO "$base/pde" && curl -fsSLO "$base/SHA256SUMS.txt"
+grep '  pde$' SHA256SUMS.txt | sha256sum -c -   # macOS: ... | shasum -a 256 -c -
 chmod +x pde
 ./pde --dry-run
 ```
 
-`./pde` passes every argument unchanged to the tool (see [usage.md](usage.md)); with no argument it
-runs a full export. Two environment variables change its behaviour:
+Download the script from a release, not from the `main` branch: a branch can change between two
+downloads, a release asset is fixed and listed in `SHA256SUMS.txt`. The checksum file comes from
+the same place as the script, so it protects against a broken or tampered download path, not
+against a compromised release; for that, `gh attestation verify pde --repo
+Blackmesa-Canteen/proton-drive-exporter` checks the Sigstore-signed build provenance that the
+release workflow records for every asset.
 
-| Variable           | Default                                                                |
-| ------------------ | ---------------------------------------------------------------------- |
-| `PDE_IMAGE`        | `ghcr.io/blackmesa-canteen/proton-drive-exporter:latest`               |
-| `PDE_EXPORT_DIR`   | `./proton-drive-export`                                                |
-| `PDE_NO_AUTO_OPEN` | unset; `1` stops `./pde` from opening the viewer when you must sign in |
+`./pde` passes every argument unchanged to the tool (see [usage.md](usage.md)); with no argument it
+runs a full export. These environment variables change its behaviour:
+
+| Variable           | Default                                                                          |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `PDE_IMAGE`        | `ghcr.io/blackmesa-canteen/proton-drive-exporter:<PDE_VERSION>` (see below)      |
+| `PDE_EXPORT_DIR`   | `./proton-drive-export` (must not contain `:`, `,` or a newline)                 |
+| `PDE_NO_AUTO_OPEN` | unset; `1` stops `./pde` from opening the viewer when you must sign in           |
+| `PDE_SHELL`        | unset; `1` opens a shell in the same container setup instead of running the tool |
+
+### Which image runs
+
+The script carries the version of the release it belongs to (`readonly PDE_VERSION=` near the
+top; it always equals `version` in `package.json`, which CI and the release workflow check) and
+runs `ghcr.io/blackmesa-canteen/proton-drive-exporter:<PDE_VERSION>`, the image built from the
+same tag. Script and image therefore always match, and a new release never changes what an
+already downloaded script runs. A copy of `scripts/pde` from a checkout before the first release
+(`PDE_VERSION=0.0.0`) has no image to run and asks for `PDE_IMAGE`.
+
+Override with `PDE_IMAGE`, for example:
+
+```sh
+PDE_IMAGE=ghcr.io/blackmesa-canteen/proton-drive-exporter@sha256:<digest> ./pde --dry-run  # exactly what you verified
+PDE_IMAGE=localhost/proton-drive-exporter:dev ./pde --dry-run                              # your own build
+```
+
+Version tags are not immutable in a registry; the digest form is the strongest pin (see
+[Verifying the image signature](#verifying-the-image-signature)).
 
 ## What happens in a run
 
@@ -96,7 +126,9 @@ The tool itself never reads either.
 - Xvfb (1320x1050, enough for Chromium's 1288x1031 window) is the display; no window manager is
   needed, Chromium renders without one.
 - x11vnc serves that display on 127.0.0.1:5900 **inside** the container only, protected by a
-  random 8-character password generated for each run (VNC passwords cannot be longer).
+  random 8-character password generated for each run (VNC passwords cannot be longer). The
+  entrypoint hands it to x11vnc in a file that x11vnc deletes after reading it, never as a
+  command-line argument (arguments are visible to every user of the host in `/proc`).
 - websockify serves noVNC 1.7.0 (from the upstream release, pinned by SHA-256) and proxies to
   x11vnc. It is the only published port, and `./pde` publishes it on `127.0.0.1:6080` only, never
   on all interfaces: the viewer is plain HTTP and must not leave your machine.
@@ -155,13 +187,15 @@ are needed.
 
 ## The image
 
-- Base: `node:22-bookworm-slim`, pinned by digest. Multi-stage: TypeScript is compiled in the build
+- Base: `node:26-bookworm-slim`, pinned by digest. Multi-stage: TypeScript is compiled in the build
   stage; the runtime stage gets only production dependencies.
 - Playwright's Chromium (and its headless shell for `--headless`) at the version pinned in
   `package.json`, in `/opt/ms-playwright`.
 - `proton-drive` in `/usr/local/bin`, for `linux-x64` (amd64) or `linux-arm64` (arm64). Build
   arguments: `PROTON_DRIVE_CLI_VERSION` (default: the newest version in `cli-checksums.json`),
   `VERSION` (image label).
+- Runs as the unprivileged user `pde` (uid 1000) at runtime; nothing runs as root. npm is removed
+  from the runtime stage and setuid/setgid bits are stripped.
 - `tini` is PID 1 and forwards signals to the whole process group, so stopping the container stops
   the tool, the browser and the viewer cleanly.
 - About 1.5 GB, most of it Chromium (about 700 MB with the headless shell), its system libraries
@@ -184,11 +218,12 @@ Published images are signed with [cosign](https://docs.sigstore.dev/) keyless si
 GitHub Actions workflow that builds them. Check the signature before you run an image:
 
 ```sh
-cosign verify ghcr.io/blackmesa-canteen/proton-drive-exporter:latest \
-  --certificate-identity 'https://github.com/Blackmesa-Canteen/proton-drive-exporter/.github/workflows/container-image.yml@refs/heads/main' \
+cosign verify ghcr.io/blackmesa-canteen/proton-drive-exporter:0.1.0 \
+  --certificate-identity 'https://github.com/Blackmesa-Canteen/proton-drive-exporter/.github/workflows/container-image.yml@refs/tags/v0.1.0' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+gh attestation verify oci://ghcr.io/blackmesa-canteen/proton-drive-exporter:0.1.0 --owner Blackmesa-Canteen
 ```
 
-The identity names the workflow file and the branch it ran on; an image built from a release tag
-carries `@refs/tags/<tag>` instead of `@refs/heads/main`. To run exactly what you verified, use
+The identity names the workflow file and the ref it ran on: a release image carries
+`@refs/tags/v<version>`, an image built from `main` carries `@refs/heads/main`. To run exactly what you verified, use
 the digest that `cosign verify` prints: `PDE_IMAGE=ghcr.io/blackmesa-canteen/proton-drive-exporter@sha256:...`.

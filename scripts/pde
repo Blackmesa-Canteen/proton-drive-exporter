@@ -6,14 +6,20 @@
 #   ./pde --only-docs --limit 2
 #   ./pde --logout-after
 #
-# PDE_IMAGE         image to run (default ghcr.io/blackmesa-canteen/proton-drive-exporter:latest)
+# PDE_IMAGE         image to run (default ghcr.io/blackmesa-canteen/proton-drive-exporter:<PDE_VERSION>,
+#                   the release this script belongs to; a digest such as ...@sha256:... also works)
 # PDE_EXPORT_DIR    output folder on this machine (default ./proton-drive-export)
 # PDE_NO_AUTO_OPEN  1: do not open the browser viewer in a tab when the tool asks you to sign in
+# PDE_SHELL         1: open a bash shell in the same container setup (debugging)
 #
+# Download this script from a release (asset `pde`, listed in SHA256SUMS.txt), not from a branch.
 # See docs/container.md.
 set -euo pipefail
 
-readonly IMAGE="${PDE_IMAGE:-ghcr.io/blackmesa-canteen/proton-drive-exporter:latest}"
+# The release this script belongs to. It must equal "version" in package.json (CI and the release
+# workflow check this), so a downloaded script always runs the image built from the same tag.
+readonly PDE_VERSION=0.0.0
+readonly IMAGE_REPO=ghcr.io/blackmesa-canteen/proton-drive-exporter
 readonly VIEWER_ROOT='http://127.0.0.1:6080/vnc.html'
 readonly VIEWER_FLAG='http://127.0.0.1:6080/open.flag'
 
@@ -21,6 +27,15 @@ die() {
   printf 'pde: %s\n' "$*" >&2
   exit 2
 }
+
+if [[ -n "${PDE_IMAGE:-}" ]]; then
+  readonly IMAGE="$PDE_IMAGE"
+elif [[ "$PDE_VERSION" == 0.0.0 ]]; then
+  # A checkout before the first release: there is no image for it on ghcr.io.
+  die "this copy of pde is not from a release; set PDE_IMAGE (see docs/container.md)"
+else
+  readonly IMAGE="$IMAGE_REPO:$PDE_VERSION"
+fi
 
 if command -v podman >/dev/null 2>&1; then
   engine=podman
@@ -31,15 +46,28 @@ else
 fi
 
 export_dir="${PDE_EXPORT_DIR:-$PWD/proton-drive-export}"
-mkdir -p "$export_dir"
-chmod 0700 "$export_dir"
-export_dir="$(cd "$export_dir" && pwd -P)"
-# podman relabels the folder for SELinux (:Z); never do that to a home or system folder.
+mkdir -p -- "$export_dir"
+export_dir="$(cd -- "$export_dir" && pwd -P)"
+# The path becomes part of a -v SOURCE:TARGET[:OPTIONS] argument: a ':' or ',' would be read as
+# a separator (another target or mount options), a newline is never intended.
+if [[ "$export_dir" == *[:,]* || "$export_dir" == *$'\n'* ]]; then
+  die "the export folder path must not contain ':', ',' or a newline: $export_dir"
+fi
+# podman relabels the folder for SELinux (:Z, recursively); never do that to a home folder, a
+# folder above it, a shared temporary folder or a system folder.
+home="$(cd -- "$HOME" && pwd -P)"
 case "$export_dir" in
-  / | /home | /root | /usr* | /etc* | /var | /boot* | "$(cd "$HOME" && pwd -P)")
+  / | /home | /var/home | /root | /tmp | /var/tmp | /var | /srv | /opt | /mnt | /media | \
+    /usr | /usr/* | /etc | /etc/* | /boot | /boot/* | /proc | /proc/* | /sys | /sys/* | \
+    /dev | /dev/* | /run | /run/*)
     die "refusing to use $export_dir as the export folder; set PDE_EXPORT_DIR to a dedicated folder"
     ;;
+  *) ;;
 esac
+if [[ "$home" == "$export_dir" || "$home" == "$export_dir"/* ]]; then
+  die "refusing to use $export_dir (your home folder or a folder above it) as the export folder; set PDE_EXPORT_DIR to a dedicated folder"
+fi
+chmod 0700 "$export_dir"
 
 for volume in pde-session pde-browser; do
   "$engine" volume inspect "$volume" >/dev/null 2>&1 || "$engine" volume create "$volume" >/dev/null
@@ -67,19 +95,19 @@ else
 fi
 
 # The viewer password is made here so the viewer tab can be opened with it (VNC passwords are at
-# most 8 characters). It goes to the container by name only (-e NAME), never on a command line.
-PDE_VIEWER_PASSWORD=''
-while ((${#PDE_VIEWER_PASSWORD} < 8)); do
-  PDE_VIEWER_PASSWORD+="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' || true)"
+# most 8 characters). It goes to the container by name only (-e NAME, set in the environment of
+# the container engine alone, not exported to the watcher or the browser), never on a command line.
+viewer_password=''
+while ((${#viewer_password} < 8)); do
+  viewer_password+="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' || true)"
 done
-PDE_VIEWER_PASSWORD="${PDE_VIEWER_PASSWORD:0:8}"
-export PDE_VIEWER_PASSWORD
+viewer_password="${viewer_password:0:8}"
 opts+=(-e PDE_VIEWER_PASSWORD)
 
 # The password goes in the URL fragment, which noVNC 1.7.0 reads (app/webutil.js getConfigVar) and
 # the browser never sends to the server. Acceptable: it is a one-time password for a viewer that
 # only listens on 127.0.0.1. The entrypoint prints the same URL.
-viewer_url="${VIEWER_ROOT}?autoconnect=1&resize=scale#password=${PDE_VIEWER_PASSWORD}"
+viewer_url="${VIEWER_ROOT}?autoconnect=1&resize=scale#password=${viewer_password}"
 
 # Opens the viewer in the default browser when the tool needs you: while it waits for a sign-in,
 # it puts open.flag next to the viewer, so http://127.0.0.1:6080/open.flag answers 200. Each flag
@@ -130,5 +158,5 @@ if (($# == 0)) && [[ "${PDE_SHELL:-0}" != 1 ]]; then set -- --out /data/export; 
 
 # Not exec: the watcher is stopped (EXIT trap) when the container ends.
 status=0
-"$engine" "${opts[@]}" "$IMAGE" "$@" || status=$?
+PDE_VIEWER_PASSWORD="$viewer_password" "$engine" "${opts[@]}" "$IMAGE" "$@" || status=$?
 exit "$status"
