@@ -395,3 +395,31 @@ M5 v0.1.0 release.
   were tested only with stubbed CLIs and fixtures.
 - Deviation from the brief: shared roots are not "always addressed by UID" (0.9.0 resolves the
   root segment by name, see 3b); duplicate names fall back to PLAN 3.1b "manual download needed".
+
+2026-12-08, container (not yet reviewed)
+- Added: `Containerfile` (node:22-bookworm-slim pinned by index digest; build stage compiles and
+  installs prod deps; runtime has Playwright Chromium + headless shell at the package.json version,
+  Xvfb, x11vnc, websockify, upstream noVNC 1.7.0 pinned by SHA-256, gnupg, pass, tini, and the
+  official CLI downloaded and SHA-512-checked against cli-checksums.json, build fails on mismatch),
+  `container/pde-entrypoint`, `scripts/pde`, `.dockerignore` (`.containerignore` is a symlink),
+  `docs/container.md`, `docs/usage.md`; README rewritten.
+- Design (maintainer decision): `scripts/pde` has no subcommands and forwards all arguments; only
+  `PDE_IMAGE` and `PDE_EXPORT_DIR` (hidden `PDE_SHELL=1` for debugging). The entrypoint sets up
+  gpg + pass silently, runs `auth login` only when `filesystem list /` reports not logged in, and
+  starts Xvfb + viewer only for runs that open a browser. Logout is the existing `--logout-after`.
+- Verified on the host (podman 6.2.1, amd64): image builds (about 1.53 GB); `proton-drive version`
+  in the image prints `cli-drive@0.9.0+75612299` / `js@0.22.2+75612299`; `--help`; `--verify`
+  on an empty export exits 1 "Nothing was checked"; the viewer answers 200 on 127.0.0.1:6080.
+  Real CLI without a session prints `You need to login first` (stderr, exit 1); the auto-login
+  path was tested only with a stub CLI and `--network none` (no sign-in was started).
+- Assumptions checked: Chromium renders without a window manager (screenshot taken offline);
+  its window is 1288x1031 at +10+10, so the screen is 1320x1050 rather than 1280x900; the
+  read-only root works with podman's tmpfs on /tmp (Xvfb, viewer, gpg, pass, CLI, headed Chromium,
+  all with --cap-drop ALL, no-new-privileges, keep-id).
+- Not verified: Docker (only podman available), arm64 build, a real `auth login` with pass as the
+  store (that the CLI's `pass insert` works with the passphrase-less key), the tool's own
+  `--logout-after` in the container against a real session, and any real export.
+- Deviations: tini runs with `-g` (signals to the process group, clean stop in 0.2 s); the viewer
+  URL and password go to stderr, not stdout, so `--non-interactive` JSON on stdout stays clean;
+  Debian's novnc package was replaced by upstream noVNC because it depends on Debian's EOL
+  Node.js 18; a hidden `viewer` argument starts only the display and viewer for smoke tests.
