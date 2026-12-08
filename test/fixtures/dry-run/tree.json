@@ -3,66 +3,215 @@
     {
       "uid": "fakeVolume0001==~fakeLink0010==",
       "parentUid": "fakeVolume0001==~fakeRoot0001==",
-      "name": { "ok": true, "value": "Notes" },
+      "name": {
+        "ok": true,
+        "value": "Notes"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "folder",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "folder": {
+        "isImported": false
+      },
+      "treeEventScopeId": "fakeVolume0001=="
     },
     {
       "uid": "fakeVolume0001==~fakeLink0004==",
       "parentUid": "fakeVolume0001==~fakeRoot0001==",
-      "name": { "ok": true, "value": "Budget 2026" },
+      "name": {
+        "ok": true,
+        "value": "Budget 2026"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "file",
       "mediaType": "application/vnd.proton.sheet",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "treeEventScopeId": "fakeVolume0001=="
     },
     {
       "uid": "fakeVolume0001==~fakeLink0002==",
       "parentUid": "fakeVolume0001==~fakeRoot0001==",
-      "name": { "ok": true, "value": "Photos of whiteboard.png" },
+      "name": {
+        "ok": true,
+        "value": "Photos of whiteboard.png"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "file",
       "mediaType": "image/png",
-      "activeRevision": { "claimedSize": 1203344, "storageSize": 1205000 },
-      "ownedBy": { "email": "owner@example.com" }
+      "activeRevision": {
+        "claimedSize": 1203344,
+        "storageSize": 1205000
+      },
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "treeEventScopeId": "fakeVolume0001=="
     },
     {
       "uid": "fakeVolume0001==~fakeLink0007==",
       "parentUid": "fakeVolume0001==~fakeRoot0001==",
-      "name": { "ok": false, "error": { "name": "", "error": "Failed to decrypt" } },
+      "name": {
+        "ok": false,
+        "error": {
+          "name": "",
+          "error": "Failed to decrypt"
+        }
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {},
       "type": "folder",
-      "ownedBy": {}
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "folder": {
+        "isImported": false
+      },
+      "treeEventScopeId": "fakeVolume0001=="
     }
   ],
   "/my-files/Notes": [
     {
       "uid": "fakeVolume0001==~fakeLink0003==",
       "parentUid": "fakeVolume0001==~fakeLink0010==",
-      "name": { "ok": true, "value": "Meeting notes" },
+      "name": {
+        "ok": true,
+        "value": "Meeting notes"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "file",
       "mediaType": "application/vnd.proton.doc",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "treeEventScopeId": "fakeVolume0001=="
     },
     {
       "uid": "fakeVolume0001==~fakeLink0011==",
       "parentUid": "fakeVolume0001==~fakeLink0010==",
-      "name": { "ok": true, "value": "todo.txt" },
+      "name": {
+        "ok": true,
+        "value": "todo.txt"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "file",
       "mediaType": "text/plain",
       "totalStorageSize": 120,
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "treeEventScopeId": "fakeVolume0001=="
     },
     {
       "uid": "fakeVolume0001==~fakeLink0012==",
       "parentUid": "fakeVolume0001==~fakeLink0010==",
-      "name": { "ok": true, "value": "Empty" },
+      "name": {
+        "ok": true,
+        "value": "Empty"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "folder",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "folder": {
+        "isImported": false
+      },
+      "treeEventScopeId": "fakeVolume0001=="
     }
   ],
   "/my-files/Notes/Empty": [],
   "/devices": [
     {
       "uid": "fakeVolume0002==~fakeDevice01==",
-      "name": { "ok": true, "value": "Laptop" },
+      "name": {
+        "ok": true,
+        "value": "Laptop"
+      },
       "type": "linux",
       "rootFolderUid": "fakeVolume0002==~fakeRoot0002=="
     }
@@ -71,27 +220,87 @@
     {
       "uid": "fakeVolume0002==~fakeLink0100==",
       "parentUid": "fakeVolume0002==~fakeRoot0002==",
-      "name": { "ok": true, "value": "Projects" },
+      "name": {
+        "ok": true,
+        "value": "Projects"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "folder",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "folder": {
+        "isImported": false
+      },
+      "treeEventScopeId": "fakeVolume0002=="
     },
     {
       "uid": "fakeVolume0002==~fakeLink0102==",
       "parentUid": "fakeVolume0002==~fakeRoot0002==",
-      "name": { "ok": true, "value": "backup.tar" },
+      "name": {
+        "ok": true,
+        "value": "backup.tar"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "file",
       "mediaType": "application/x-tar",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "treeEventScopeId": "fakeVolume0002=="
     }
   ],
   "/devices/Laptop/Projects": [
     {
       "uid": "fakeVolume0002==~fakeLink0101==",
       "parentUid": "fakeVolume0002==~fakeLink0100==",
-      "name": { "ok": true, "value": "Roadmap" },
+      "name": {
+        "ok": true,
+        "value": "Roadmap"
+      },
+      "keyAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "nameAuthor": {
+        "ok": true,
+        "value": "owner@example.com"
+      },
+      "directRole": "admin",
+      "ownedBy": {
+        "email": "owner@example.com"
+      },
       "type": "file",
       "mediaType": "application/vnd.proton.doc",
-      "ownedBy": { "email": "owner@example.com" }
+      "isShared": false,
+      "isSharedByUrl": false,
+      "creationTime": "2026-06-16T11:27:35.000Z",
+      "modificationTime": "2026-12-07T02:19:00.000Z",
+      "treeEventScopeId": "fakeVolume0002=="
     }
   ]
 }

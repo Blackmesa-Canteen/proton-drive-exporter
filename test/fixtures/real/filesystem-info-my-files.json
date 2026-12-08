@@ -1,0 +1,29 @@
+{
+  "uid": "RealShapeVol0000000001~RealShapeLnk0000000001",
+  "name": {
+    "ok": true,
+    "value": "<redacted>"
+  },
+  "keyAuthor": {
+    "ok": true,
+    "value": "<redacted>"
+  },
+  "nameAuthor": {
+    "ok": true,
+    "value": "<redacted>"
+  },
+  "directRole": "admin",
+  "ownedBy": {
+    "email": "<redacted>"
+  },
+  "type": "folder",
+  "isShared": true,
+  "isSharedByUrl": false,
+  "creationTime": "2026-12-07T02:16:49.000Z",
+  "modificationTime": "2026-12-07T02:16:49.000Z",
+  "folder": {
+    "isImported": false
+  },
+  "deprecatedShareId": "<redacted>",
+  "treeEventScopeId": "RealShapeVol0000000001"
+}
