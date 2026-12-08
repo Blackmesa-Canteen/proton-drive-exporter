@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { crc32 } from 'node:zlib';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -17,7 +16,6 @@ import {
   exportBaseName,
   truncateUtf8,
   buildSidecar,
-  contentFingerprint,
   errorScreenshotPath,
   findExistingExport,
   freeTargetPath,
@@ -365,104 +363,6 @@ describe('resume after a change in Proton', () => {
       UnsafePathError,
     );
     expect(await readFile(target, 'utf8')).toBe('same');
-  });
-});
-
-interface TestEntry {
-  name: string;
-  data: string;
-}
-
-/**
- * A minimal zip writer (stored entries, no compression): local headers, central directory and
- * end record, with the given DOS time and date on every entry.
- */
-function zip(entries: readonly TestEntry[], dosTime: number, dosDate: number): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, 'utf8');
-    const data = Buffer.from(entry.data, 'utf8');
-    const crc = crc32(data);
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(dosTime, 10);
-    local.writeUInt16LE(dosDate, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(name.length, 26);
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(dosTime, 12);
-    central.writeUInt16LE(dosDate, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt32LE(offset, 42);
-    locals.push(local, name, data);
-    centrals.push(central, name);
-    offset += local.length + name.length + data.length;
-  }
-  const directory = Buffer.concat(centrals);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
-}
-
-function docx(document: string, exportedAt: string): TestEntry[] {
-  return [
-    { name: '[Content_Types].xml', data: '<Types/>' },
-    {
-      name: 'docProps/core.xml',
-      data: `<cp:coreProperties><dc:creator>Un-named</dc:creator><dcterms:created>${exportedAt}</dcterms:created><dcterms:modified>${exportedAt}</dcterms:modified></cp:coreProperties>`,
-    },
-    {
-      name: 'docProps/app.xml',
-      data: `<Properties><TotalTime>${exportedAt.length}</TotalTime></Properties>`,
-    },
-    { name: 'word/document.xml', data: document },
-  ];
-}
-
-describe('content fingerprint', () => {
-  it('ignores entry timestamps and the export dates in docProps', async () => {
-    const first = path.join(tmp, 'a.docx');
-    const second = path.join(tmp, 'b.docx');
-    const edited = path.join(tmp, 'c.docx');
-    await writeFile(first, zip(docx('<w:t>Hello</w:t>', '2026-12-08T01:00:00Z'), 0x0800, 0x5d88));
-    await writeFile(second, zip(docx('<w:t>Hello</w:t>', '2026-12-08T05:29:24Z'), 0x2b4c, 0x5d88));
-    await writeFile(edited, zip(docx('<w:t>Hellp</w:t>', '2026-12-08T01:00:00Z'), 0x0800, 0x5d88));
-
-    expect(await sha256File(first)).not.toBe(await sha256File(second));
-    const a = await contentFingerprint(first);
-    expect(a).toMatch(/^zip-entries:[0-9a-f]{64}$/);
-    expect(await contentFingerprint(second)).toBe(a);
-    expect(await contentFingerprint(edited)).not.toBe(a);
-  });
-
-  it('detects a zip by its magic, not its extension; anything else is its SHA-256', async () => {
-    const disguised = path.join(tmp, 'sheet.bin');
-    await writeFile(disguised, zip([{ name: 'xl/workbook.xml', data: '<workbook/>' }], 0, 0x5d88));
-    expect(await contentFingerprint(disguised)).toMatch(/^zip-entries:/);
-
-    const text = path.join(tmp, 'notes.md');
-    await writeFile(text, '# Notes\n');
-    expect(await contentFingerprint(text)).toBe(`sha256:${sha('# Notes\n')}`);
-
-    // Starts like a zip but has no readable central directory: bytes.
-    const broken = path.join(tmp, 'broken.docx');
-    await writeFile(broken, Buffer.concat([Buffer.from('PK\x03\x04', 'latin1'), Buffer.alloc(40)]));
-    expect(await contentFingerprint(broken)).toMatch(/^sha256:/);
   });
 });
 

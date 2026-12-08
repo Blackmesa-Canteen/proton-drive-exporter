@@ -6,11 +6,11 @@ import type { Frame, Page } from 'playwright';
 import type { DocsFormat, SheetsFormat } from '../config.js';
 import type { DocKind, QueuedDocument } from '../takeout/docsQueue.js';
 import type { Logger } from '../util/logger.js';
+import { contentFingerprint, fingerprintAlgorithm } from './fingerprint.js';
 import {
   UnsafePathError,
   baseTargetPath,
   buildSidecar,
-  contentFingerprint,
   discardDuplicateExport,
   reexportResult,
   type ExistingExport,
@@ -628,11 +628,15 @@ async function downloadFormat(
   const sha256 = await sha256File(file);
   const fingerprint = await contentFingerprint(file);
   const now = (options.now ?? (() => new Date()))();
+  // The stored fingerprint only when it was made by the same algorithm; otherwise recomputed from
+  // the earlier file, so an algorithm change never reads as a change of the document.
+  const stored = previous?.sidecar.contentFingerprint;
   const earlier =
     previous === undefined
       ? undefined
-      : (previous.sidecar.contentFingerprint ??
-        (await contentFingerprint(previous.file).catch(() => undefined)));
+      : stored !== undefined && fingerprintAlgorithm(stored) === fingerprintAlgorithm(fingerprint)
+        ? stored
+        : await contentFingerprint(previous.file).catch(() => undefined);
   if (
     previous !== undefined &&
     earlier !== undefined &&

@@ -1,17 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import {
-  chmod,
-  link,
-  lstat,
-  mkdir,
-  open,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  stat,
-} from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
@@ -320,117 +309,6 @@ export async function scanExistingExports(
     outdated = found;
   }
   return { current: null, outdated };
-}
-
-/** Zip entries that only carry metadata the editor rewrites on every export (dates, app). */
-export const FINGERPRINT_IGNORED_ENTRIES: ReadonlySet<string> = new Set([
-  'docProps/core.xml',
-  'docProps/app.xml',
-  // OpenDocument's counterpart (odt, ods): creation and modification dates, generator.
-  'meta.xml',
-]);
-
-const ZIP_LOCAL_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
-const EOCD_SIGNATURE = 0x06054b50;
-const CENTRAL_SIGNATURE = 0x02014b50;
-const EOCD_MIN = 22;
-const EOCD_MAX_COMMENT = 0xffff;
-
-export interface ZipEntry {
-  name: string;
-  crc32: number;
-  size: number;
-}
-
-/**
- * The entries of a zip central directory (name, CRC-32, uncompressed size), read from the end of
- * central directory record. `tail` is the end of the file (at least the EOCD with its comment);
- * `readAt(offset, length)` reads the central directory. Returns null for anything that is not a
- * plain (non-zip64) archive with a consistent directory. Nothing is decompressed.
- */
-export async function readZipEntries(
-  fileSize: number,
-  tail: Buffer,
-  readAt: (offset: number, length: number) => Promise<Buffer>,
-): Promise<ZipEntry[] | null> {
-  let eocd = -1;
-  for (let i = tail.length - EOCD_MIN; i >= 0; i -= 1) {
-    if (tail.readUInt32LE(i) === EOCD_SIGNATURE) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) return null;
-  const count = tail.readUInt16LE(eocd + 10);
-  const cdSize = tail.readUInt32LE(eocd + 12);
-  const cdOffset = tail.readUInt32LE(eocd + 16);
-  if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) return null;
-  if (cdOffset + cdSize > fileSize) return null;
-  const cd = await readAt(cdOffset, cdSize);
-  if (cd.length !== cdSize) return null;
-  const entries: ZipEntry[] = [];
-  let at = 0;
-  for (let n = 0; n < count; n += 1) {
-    if (at + 46 > cd.length || cd.readUInt32LE(at) !== CENTRAL_SIGNATURE) return null;
-    const crc32 = cd.readUInt32LE(at + 16);
-    const size = cd.readUInt32LE(at + 24);
-    const nameLength = cd.readUInt16LE(at + 28);
-    const extraLength = cd.readUInt16LE(at + 30);
-    const commentLength = cd.readUInt16LE(at + 32);
-    if (at + 46 + nameLength > cd.length) return null;
-    const name = cd.subarray(at + 46, at + 46 + nameLength).toString('utf8');
-    entries.push({ name, crc32, size });
-    at += 46 + nameLength + extraLength + commentLength;
-  }
-  return entries;
-}
-
-/** The fingerprint of a zip's entries, without `FINGERPRINT_IGNORED_ENTRIES`. Pure. */
-export function zipEntriesFingerprint(entries: readonly ZipEntry[]): string {
-  const lines = entries
-    .filter((entry) => !FINGERPRINT_IGNORED_ENTRIES.has(entry.name) && !entry.name.endsWith('/'))
-    .map((entry) => `${entry.name}\u0000${entry.crc32.toString(16)}\u0000${entry.size}`)
-    .sort();
-  return `zip-entries:${createHash('sha256').update(lines.join('\n')).digest('hex')}`;
-}
-
-/**
- * What a re-export is compared with to tell a change in the document from a new export. The
- * editor writes the export time into every export: as the timestamp of every zip entry and as
- * `dcterms:created`/`dcterms:modified` in `docProps/core.xml` (verified 2026-12-08 on real docx and
- * xlsx exports), so two exports of an unchanged document are never byte-identical. A zip
- * container (detected by the `PK\x03\x04` magic, whatever the extension: docx, xlsx, odt, ods) is
- * therefore fingerprinted by its central directory: the sorted (name, CRC-32, uncompressed size)
- * of its entries, without the metadata entries in `FINGERPRINT_IGNORED_ENTRIES`. Entry
- * timestamps are not part of it, and nothing is decompressed. Anything else (md, html, txt, csv,
- * tsv, or a zip this reader does not understand, such as zip64) is fingerprinted by the SHA-256
- * of its bytes.
- */
-export async function contentFingerprint(file: string): Promise<string> {
-  const handle = await open(file, 'r');
-  try {
-    const { size } = await handle.stat();
-    const readAt = async (offset: number, length: number) => {
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, offset);
-      return buffer.subarray(0, bytesRead);
-    };
-    if (size >= ZIP_LOCAL_MAGIC.length + EOCD_MIN) {
-      const head = await readAt(0, ZIP_LOCAL_MAGIC.length);
-      if (head.equals(ZIP_LOCAL_MAGIC)) {
-        const tailLength = Math.min(size, EOCD_MIN + EOCD_MAX_COMMENT);
-        const entries = await readZipEntries(
-          size,
-          await readAt(size - tailLength, tailLength),
-          readAt,
-        );
-        if (entries !== null) return zipEntriesFingerprint(entries);
-      }
-    }
-  } finally {
-    await handle.close();
-  }
-  return `sha256:${await sha256File(file)}`;
 }
 
 /**
