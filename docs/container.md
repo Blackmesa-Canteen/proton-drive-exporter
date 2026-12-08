@@ -8,8 +8,8 @@ the asset `pde`. Install commands: [README](../README.md#install); the overall p
 
 ## The wrapper and its release
 
-Take `pde` from a release, not from a branch: a release asset is fixed and listed in
-`SHA256SUMS.txt`. That file comes from the same place, so it catches a broken or tampered
+Take `pde` from a release: the asset is fixed and listed in `SHA256SUMS.txt`. That file comes
+from the same place, so it catches a broken or tampered
 download, not a compromised release; `gh attestation verify pde --repo
 Blackmesa-Canteen/proton-drive-exporter` checks the Sigstore-signed build provenance that the
 release workflow records for every asset.

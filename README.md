@@ -25,9 +25,8 @@ Not affiliated with Proton AG.
 
 ## Install
 
-**Container (recommended).** Needs [podman](https://podman.io/) or Docker. Download the wrapper
-`pde` from a [release](https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases), not
-from a branch, and check it:
+**Container (recommended).** Needs [podman](https://podman.io/) or Docker. Download `pde` from the
+[latest release](https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases) and check its checksum:
 
 ```sh
 v=0.1.0   # the release you want
