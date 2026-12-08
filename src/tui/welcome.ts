@@ -23,7 +23,7 @@ export function formatWelcome(symbols: Readonly<Symbols>): string {
     'What it does:',
     ...TOOL_DOES.map((line) => `  ${symbols.bullet} ${line}`),
     '',
-    'What it never does:',
+    'Guarantees:',
     ...TOOL_NEVER.map((line) => `  ${symbols.bullet} ${line}`),
     '',
     TOS_NOTE,
