@@ -111,6 +111,23 @@ Proton Terms (https://proton.me/legal/terms, modified 2026-11-05)
   is indistinguishable from standard client behaviour. No reverse-engineering clause, no
   numeric rate limits.
 
+### Verified on 2026-12-08 by the first complete real run (container, scoped to /my-files/pde-test)
+
+- Scoped phase 1 (`--path`): `filesystem download -f skip -d merge` downloaded the 26-file test
+  tree into `<out>/my-files/pde-test/...` with folders, odd names (spaces, CJK, emoji, 150-char
+  name, dotfile) intact; re-runs skipped existing files.
+- Proton Doc export through `document-name-dropdown → dropdown-download → download-docx` works;
+  the file lands beside the original with a `-1` suffix when the original upload has the same
+  name (no overwrite).
+- Proton Sheet export through the editor iframe's File menu works: header readiness via
+  `sheet-name-input`, then `File → Download → Microsoft Excel (.xlsx)` by exact accessible name.
+  The exact ARIA roles used by the real menubar were not recorded (the click path succeeded with
+  the menuitem-first strategy); whether "Download" needed a hover is also not recorded.
+- Resume: an already exported Doc was skipped by its sidecar + SHA-256 on the next run.
+- Manifest checkpoints: a Ctrl-C mid-run left `exporter-manifest.json` with the finished
+  document recorded and `aborted: interrupted by the user`.
+- The viewer tab was not needed (the remember-me session held); no dialog blocked the editor.
+
 ## Unknowns to verify before relying on them
 
 Verify each against the real CLI (`proton-drive <cmd> --help`, `--json` runs) or in the
@@ -130,7 +147,7 @@ first headed prototype. Record the answer in this file.
 - [ ] Whether a viewer-only shared Doc shows the Download submenu in the editor.
 - [ ] Behaviour of the editor for a Doc that was never opened (no commit): does the
       dropdown appear and does docx export succeed.
-- [ ] Whether Playwright's `download` event fires for the app's blob download (expected yes;
+- [x] Whether Playwright's `download` event fires for the app's blob download (VERIFIED 2026-12-08: real Doc and Sheet exports) (expected yes;
       `acceptDownloads: true` on the persistent context).
 - [ ] Whether `download-odt` is visible for this account (feature flag).
 - [ ] Time to editor readiness; pick a robust readiness signal (visible
