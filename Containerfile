@@ -7,7 +7,7 @@
 # ---------------------------------------------------------------------------------------------
 # Build: compile TypeScript, then install production dependencies only into a clean folder.
 # ---------------------------------------------------------------------------------------------
-FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
+FROM docker.io/library/node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     CI=true
 WORKDIR /src
@@ -26,7 +26,7 @@ RUN cp /src/package.json /src/pnpm-lock.yaml /src/pnpm-workspace.yaml ./ \
 # Runtime: Node, Playwright Chromium, a virtual display with a web viewer, gpg + pass for the
 # official CLI's session, and the official CLI itself (checksum-verified).
 # ---------------------------------------------------------------------------------------------
-FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS runtime
+FROM docker.io/library/node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime
 
 # The publishing workflow passes the version; keep this default equal to the newest key in
 # cli-checksums.json.

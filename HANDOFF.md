@@ -81,6 +81,18 @@ Docs web app (https://github.com/ProtonMail/WebClients)
   trash" (write) or "Go to Drive". Treat as not exportable.
 - Export filename sanitisation is done by the app (docs-core ExportAndDownload.ts); we only
   place the file and resolve collisions.
+- Readiness (read in WebClients source on 2026-12-08): DocumentHeader.tsx renders the full header,
+  which contains `document-name-dropdown`, only after
+  `application.getDocLoader().addStatusObserver({ onSuccess })` fires, i.e. after the keys were
+  fetched, the latest commit downloaded and decrypted, and the editor initialised. A visible
+  `document-name-dropdown` therefore already means "decryption finished".
+- The header's status area (ConnectionStatus.tsx, websocket-status.tsx; container test id
+  `status-container`, header `docs-header`) exposes `network-status-connecting` (spinner while the
+  realtime connection is established), `changes-info-saving` (spinner),
+  `changes-info-e2e-encrypted` (realtime connection ConnectedAndReady / Saved: pending realtime
+  updates are applied), `network-status-offline`, `changes-info-error`, `changes-info-limited`.
+- The export (EditorController.exportAndDownload) serialises the editor's current state, so once
+  the header is visible AND the realtime status is ready, the exported file is complete.
 - `@proton-docs/docs-editor` and `@proton-docs/sheets-editor` are private packages
   (registry pkg.protontech.ch). Out of scope by decision; do not attempt to fetch them.
 
@@ -102,7 +114,8 @@ Proton Terms (https://proton.me/legal/terms, modified 2026-11-05)
    consecutive failures.
 5. Shared-with-me: opt-in download into `shared-with-me/`, owner recorded, duplicate root
    names reported not guessed. Trash: opt-in inventory only, never downloaded.
-6. TypeScript, Node 22 LTS target (dev machine has Node 24; keep `engines >=22`), pnpm,
+6. TypeScript; `engines >=22.12` (oldest supported LTS) while the toolchain, CI default and
+   container run the current active LTS, Node 26 (CI also tests the floor); pnpm,
    ESM, strict. Deps: playwright, commander, @clack/prompts, zod, pino. Dev: vitest, eslint,
    prettier, typescript.
 7. TUI with @clack/prompts plus full flag coverage and `--non-interactive`. No GUI.
@@ -157,15 +170,28 @@ mock page in `test/e2e-mock/page/`; nothing below has been checked against real 
 - [ ] Session expiry and first login land on `account.proton.me` (any path), or on a
       `/login`/`/signin` path of a proton.me host. After the user presses Enter the tool reloads
       the editor URL itself; unknown whether Proton returns there on its own.
+- [x] VERIFIED 2026-12-08 (first real container run, owner logged in with "remember me"): with a
+      valid session, navigating to a document passes through `account.proton.me` (an SSO
+      handshake such as `/authorize` or `/login#...`, a spinner, no form) before it lands back on
+      `docs.proton.me`. That hop must not count as a login. The first version treated any poll on
+      a login URL as "login required" and asked again for every document; fixed with a grace
+      period (`loginGraceMs`, 20 s) unless a login form is visible.
+- [ ] The real sign-in form on `account.proton.me` matches `loginFormSelector`
+      (`input[type="password"], input[name="username"], #username, form[name="loginForm"]`).
+      UNVERIFIED: if none of these matches, a real login page is still detected, but only after
+      the 20 s grace period. Check the selectors in the next headed run on the login page.
 - [ ] Origin allowlist: the editor and its login work with every request and WebSocket outside
       `proton.me` and its subdomains aborted (no third-party CDN, captcha or font host needed),
       and with service workers blocked (`serviceWorkers: 'block'`, so no request bypasses the
       route). Browser-internal traffic (component updates, Safe Browsing) is not routed by
       Playwright and is not covered by the allowlist.
-- [ ] Readiness: visible `document-name-dropdown`, child frames loaded, then 1.5 s settle. Unknown
-      whether the export then already contains the full, decrypted document (a too-early export
-      could produce an empty or partial file), and whether 60 s readiness and 120 s download
-      timeouts suit large documents.
+- [ ] Readiness: visible `document-name-dropdown` (decryption finished, section 1), child frames
+      loaded, then the realtime status `changes-info-e2e-encrypted` with no connecting/saving
+      spinner (up to `syncTimeoutMs` 20 s, then the export goes on anyway), then 0.3 s settle.
+      The source facts are in section 1; unverified in a real run: that the status test ids are
+      rendered as read (and in which states `changes-info-limited` shows), and whether 120 s
+      readiness and 120 s download timeouts suit large documents. First real run: document 1
+      exported as a 27 KB docx with the earlier 60 s / 1.5 s settle readiness.
 - [ ] Target names: the file is placed at `<section>/<skipped item path>.<ext>`; the editor's
       own download name (`<title>.<ext>`) is ignored. Unknown whether the skipped item `path`
       of a Doc/Sheet ever carries an extension of its own, and whether takeout's per-file
@@ -423,3 +449,26 @@ M5 v0.1.0 release.
   URL and password go to stderr, not stdout, so `--non-interactive` JSON on stdout stays clean;
   Debian's novnc package was replaced by upstream noVNC because it depends on Debian's EOL
   Node.js 18; a hidden `viewer` argument starts only the display and viewer for smoke tests.
+
+2026-12-08, phase 2 fixes after the first real run (not yet reviewed)
+- Login detection: a login URL is "login required" at once only with a visible login form
+  (`loginFormSelector`, unverified against the real page), otherwise after `loginGraceMs` (20 s)
+  on a login URL; an SSO hop through account.proton.me is waited out, also after readiness.
+  `readyTimeoutMs` 60 s -> 120 s. Mock: `/doc?redirect=bounce|stuck`, `hopafter=<ms>`.
+- Readiness uses Proton's own signals (section 1): after the header, wait for
+  `changes-info-e2e-encrypted` without connecting/saving spinners (`syncTimeoutMs` 20 s, then go
+  on); offline or sync error is a retryable failure at once; `settleMs` 1.5 s -> 0.3 s. Status
+  test ids are observed only and never clickable (unit test).
+- exporter-manifest.json: `in-progress` before the first document and after each one; Ctrl-C
+  (SIGINT handler during phase 2) writes `aborted` "interrupted by the user" with the finished
+  documents, closes the browser and exits 130; an `exit` listener covers clack's raw-mode Ctrl-C
+  (`process.exit(0)` from the spinner, no SIGINT) and Playwright's own SIGINT exit.
+- Container: `./pde` makes the viewer password, passes it as `PDE_VIEWER_PASSWORD` and opens
+  `vnc.html?autoconnect=1&resize=scale#password=...` once the viewer answers (`PDE_NO_AUTO_OPEN=1`
+  to opt out); short safety notices in the phase 2 panel, before `auth login`, in the takeout
+  panel and at the end of a run that exported files.
+- Verified: mock e2e only (no real Proton); new hop/stuck/after-readiness/status tests fail on the
+  previous exporter and pass now; the wrapper with a fake engine and fake `xdg-open`; the viewer
+  with the new entrypoint in the dev image, where the fragment password auto-connects in headless
+  Chromium (a wrong one is rejected). Not verified: a real login page against `loginFormSelector`,
+  the real status test ids, `open`/`start` on macOS/Windows, the image rebuilt with these changes.
