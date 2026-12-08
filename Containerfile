@@ -82,7 +82,11 @@ COPY --from=build /prod/dist ./dist
 COPY cli-checksums.json ./
 
 # Chromium and its system libraries, at the Playwright version pinned in package.json.
-RUN node node_modules/playwright/cli.js install --with-deps chromium \
+# The browser download comes from Playwright's CDN; a transient failure must not fail the build.
+RUN for attempt in 1 2 3; do \
+      node node_modules/playwright/cli.js install --with-deps chromium && break; \
+      [ "$attempt" = 3 ] && exit 1; echo "browser download failed (attempt $attempt), retrying in 20 s"; sleep 20; \
+    done \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX "${PLAYWRIGHT_BROWSERS_PATH}"
 
