@@ -31,7 +31,7 @@ Not affiliated with Proton AG.
 [latest release](https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases) and check its checksum:
 
 ```sh
-v=0.1.0   # the release you want
+v=0.1.1   # the release you want
 base="https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases/download/v$v"
 curl -fsSLO "$base/pde" && curl -fsSLO "$base/SHA256SUMS.txt"
 grep '  pde$' SHA256SUMS.txt | sha256sum -c -   # macOS: ... | shasum -a 256 -c -

@@ -1,6 +1,6 @@
 {
   "name": "proton-drive-exporter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read-only, offline export of a Proton Drive account, including Proton Docs and Sheets as office files.",
   "license": "MIT",
   "author": "proton-drive-exporter contributors",

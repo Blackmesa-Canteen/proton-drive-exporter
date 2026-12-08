@@ -158,10 +158,10 @@ Published images are signed with [cosign](https://docs.sigstore.dev/) keyless si
 workflow that builds them:
 
 ```sh
-cosign verify ghcr.io/blackmesa-canteen/proton-drive-exporter:0.1.0 \
-  --certificate-identity 'https://github.com/Blackmesa-Canteen/proton-drive-exporter/.github/workflows/container-image.yml@refs/tags/v0.1.0' \
+cosign verify ghcr.io/blackmesa-canteen/proton-drive-exporter:0.1.1 \
+  --certificate-identity 'https://github.com/Blackmesa-Canteen/proton-drive-exporter/.github/workflows/container-image.yml@refs/tags/v0.1.1' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
-gh attestation verify oci://ghcr.io/blackmesa-canteen/proton-drive-exporter:0.1.0 --owner Blackmesa-Canteen
+gh attestation verify oci://ghcr.io/blackmesa-canteen/proton-drive-exporter:0.1.1 --owner Blackmesa-Canteen
 ```
 
 A release image carries `@refs/tags/v<version>` in the identity, an image built from `main`

@@ -9,6 +9,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Nothing yet.
 
+## [0.1.1] - 2026-12-08
+
+### Fixed
+
+- Spinner lines no longer leave a stale row on screen at every frame when the line, with its
+  frame and animated dots, is just wider than the terminal (for example the dry-run progress at
+  140 columns). Spinner messages are cut to the terminal width, at a `, ` boundary where possible.
+
+### Documentation
+
+- README shows a recording of a dry run; the usage reference has a screenshot of its result.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added
@@ -273,5 +285,6 @@ Nothing yet.
   `aborted` ("interrupted by the user") with the documents finished so far and exits with code
   130, also when the interactive spinner turns Ctrl-C into an exit of its own.
 
-[Unreleased]: https://github.com/Blackmesa-Canteen/proton-drive-exporter/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Blackmesa-Canteen/proton-drive-exporter/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/Blackmesa-Canteen/proton-drive-exporter/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases/tag/v0.1.0
