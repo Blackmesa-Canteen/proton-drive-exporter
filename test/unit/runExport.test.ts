@@ -24,7 +24,7 @@ let tmp: string;
 let binary: string;
 let stdout: string[];
 let stderr: string[];
-let sigintBefore: NodeJS.SignalsListener[];
+let sigintBefore: ((signal: 'SIGINT') => void)[];
 let exitBefore: NodeJS.ExitListener[];
 
 beforeEach(async () => {

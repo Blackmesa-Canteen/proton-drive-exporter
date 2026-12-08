@@ -70,3 +70,10 @@ Bugs: open an issue with steps to reproduce, without personal data. Security iss
 [SECURITY.md](SECURITY.md) and report privately.
 
 By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Dependencies
+
+All dependencies are pinned to exact versions. `pnpm-workspace.yaml` sets a minimum release
+age of 3 days: pnpm refuses to resolve a version published more recently, which blocks the
+window in which compromised releases usually live. Do not add exclusions; wait instead.
+Dependabot proposes updates weekly and CI audits the locked tree.

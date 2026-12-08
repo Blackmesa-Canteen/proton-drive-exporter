@@ -1,2 +1,6 @@
 allowBuilds:
   esbuild: false
+# Supply-chain guard: a package version must have been published for at least 3 days before
+# pnpm will resolve it (pnpm's minimumReleaseAge, in minutes). Compromised releases are usually
+# pulled within hours; waiting costs nothing for this project. Never add exclusions here.
+minimumReleaseAge: 4320
