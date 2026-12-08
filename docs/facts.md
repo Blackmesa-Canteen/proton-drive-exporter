@@ -340,9 +340,50 @@ Still unverified after M3 (need a real account with such data, or a real downloa
       Trashed nodes are still unverified.
 - [ ] Takeout per-file manifest and section manifest contents in a real takeout (source-read
       only); `--verify` treats an unknown per-file manifest shape as existence-only.
+      Re-read on 2026-12-08 for integrity checks: neither carries a size or a digest (section
+      "Integrity" below).
 - [x] Wall time per CLI call: measured ~4-8 s per invocation by the owner (Bun start-up plus
       session). VERIFIED 2026-12-08: 17 per-process calls on `/my-files/pde-test` took 96.5 s
       (5.7 s each); through the shell mode (below) the same 17 calls took 17.4 s.
+
+### Verified on 2026-12-08: declared digests (integrity checks)
+
+Real read-only calls, two, through the tool's own shell session (`ProtonCliSession`), output
+redacted before printing: `filesystem info /my-files/pde-test/README.txt --json` (exit 0, nothing
+on stderr, 0.7 s) and `filesystem info /my-files/<that file's UID> --json` (exit 0, 35 ms).
+
+- A file node's active revision carries `activeRevision.claimedDigests` with exactly two keys:
+  **`sha1`** (40 lowercase hex characters) and **`sha1Verified`** (boolean, `false` here), next to
+  `activeRevision.claimedSize` (number), `storageSize`, `uid`, `state`, `creationTime`,
+  `contentAuthor`, `isImported`, `claimedModificationTime`, `claimedAdditionalMetadata`. Same shape
+  as the listing elements recorded in `test/fixtures/real/` (there `sha1` is redacted). Proton
+  Docs/Sheets have `claimedDigests: {sha1Verified: false}` only and no `claimedSize`.
+- A file is addressable by UID below its section: `/my-files/<file UID>` returned the same node
+  (same `uid`, `sha1`, `claimedSize`) as the path by name. `--fetch-digests` relies on this.
+- SDK definition (ProtonDriveApps/sdk, tag `cli/v0.9.0`, read 2026-12-08):
+  `client/js/src/interface/nodes.ts` `Revision.claimedDigests?: { sha1?: string; sha1Verified:
+  boolean }`, `claimedSize?: number`; `client/js/src/internal/nodes/nodesAccess.ts` fills
+  `sha1Verified` from the API's revision (`unparsedNode.activeRevision.sha1Verified || false`).
+- What the official CLI does with it (`cli/src/commands/fileSystem/downloadOperations.ts`
+  `verifyDownload`, same tag): after writing a file it computes its SHA-1 (`digest.ts` `getSha1`)
+  and compares it with `claimedDigests.sha1`; it throws `IntegrityError` and deletes the file
+  **only when `sha1Verified` is true**. Otherwise a mismatch goes to telemetry only and the file is
+  kept. Without a declared SHA-1 the check is skipped. Hence this tool's own offline SHA-1 check.
+- Takeout manifests carry **no digest and no size** (`cli/src/commands/takeout/exportNode.ts`
+  `TakeoutManifestNode` / `TakeoutManifestRevision`: `uid`, `contentAuthor`,
+  `extendedAttributes{claimedModificationTime, claimedAdditionalMetadata}`, `creationTime`, `path`;
+  `transferManifest.ts` `TransferManifestItem`: `originalName`, `error?`, `path`, `uid`;
+  `manifest.ts`: the run manifest has per-section `transferSummary` counters only). The per-file
+  manifest's `latestRevision.uid` is kept; `--verify` uses it to skip a fetched digest that belongs
+  to a newer revision.
+- Source-read only, not tried: `/photos/<UID>` resolves with `photosSdk.getNode` and
+  `/devices/<device name>/<UID>` resolves the device by name first, then `sdk.getNode(UID)`
+  without checking the parent (`cli/src/cli/paths.ts`). `--fetch-digests` uses the takeout device
+  folder name as the device name; a renamed folder makes those lookups fail (counted, existence
+  only).
+- Still unknown: whether `sha1Verified` is ever `true` for files uploaded by Proton's own apps
+  (all seen were `false`), and whether every client declares a SHA-1 (files without one are
+  compared by size only).
 
 ### Verified on 2026-12-08: the official CLI's shell mode (0.9.0)
 

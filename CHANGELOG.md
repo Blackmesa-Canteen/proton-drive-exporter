@@ -124,7 +124,42 @@ Nothing yet.
 - `docs/usage.md`: "Large accounts and unstable networks" (what resumes how, retries, timeouts,
   expected times).
 
+- Integrity, without slowing the export down. The listing of a `--path` or shared-with-me run
+  records each file's declared size and SHA-1 (`activeRevision.claimedSize`,
+  `activeRevision.claimedDigests.sha1`, and the revision `uid`) on its section manifest item as
+  `claimedSize`, `claimedSha1` and `revisionUid` (optional fields; a scoped merge keeps them).
+  Right after each `--path` or shared-with-me download, one `stat` per file compares the size on
+  disk with the declared size; a mismatch or a missing file is a phase 1 error (`check: "size"`)
+  in the section manifest and the summary, and `phase1.sizeCheck` / `sharedWithMe.sizeCheck`
+  count them. The dry run reports how many files have a declared SHA-1 (`filesWithSha1`).
+- `--verify` hashes (streamed SHA-1) every file with a recorded declared SHA-1 and compares it,
+  with separate ok / mismatch / missing counts (`phase1.digest`), files compared by size only,
+  files checked for existence only, and files whose revision changed in Proton since the export
+  (not compared). The summary says what each check proves: files against the digest the uploading
+  app declared to Proton (independent of the official CLI), Docs and Sheets against the checksum
+  recorded at download time (not comparable with Proton's copy, the editor converts them). The
+  shared-with-me manifest is now verified too (items of roots that were downloaded).
+- `--fetch-digests` (with `--verify` or `--verify-after`): takeout records no digest, so it asks
+  the official CLI for the declared digest of each takeout file on disk that has none
+  (`filesystem info /my-files/<id>`, `/devices/<device>/<id>` or `/photos/<id>`, read-only, one
+  at a time, 0.2 s apart, through the CLI shell) and caches it in the section manifest
+  (`claimedDigestsFetchedAt`). Without it, `--verify` checks takeout files for existence and says
+  how to get a full check. It stops after three failed lookups in a row at the start.
+- `--verify-after`: the same verification at the end of an export run; its report is added to
+  the JSON on stdout as `verify`. Interactive runs that downloaded or exported something explain
+  what is and is not proven and offer the verification with the file count, size and an SSD time
+  estimate (default No). Non-interactive runs never ask.
+- Progress with sizes and estimates, from data the tool already has: the listing line shows
+  folders listed and still pending, files and bytes so far and a lower-bound time left; downloads
+  (`takeout run`, `--path`) show the bytes on disk every 2 s with the throughput of the last 30 s
+  and, for `--path`, the share done and the time left (the folder walk is given up above 50 000
+  files, then the CLI's own text is relayed); phase 2 shows the time left after two documents.
+  `docs/usage.md` has the new "Integrity" and "Progress and estimates" sections.
+
 ### Changed
+
+- `--path`: the selected folders are listed before the confirmation, so the phase 1 panel shows
+  how many files and bytes will be downloaded; declining now says "nothing was downloaded".
 
 - The container's phase 2 panel no longer says "The browser runs inside the container" twice:
   the first safety line now only says that the viewer is reachable from this machine only, with

@@ -73,6 +73,10 @@ Shown with `./pde`; with Node, use `node dist/cli.js --out <dir>` instead.
 The container signs the official CLI in when needed: it prints Proton's sign-in URL for you to
 open in your own browser. Every flag and behaviour: [docs/usage.md](docs/usage.md).
 
+`--verify` checks the export offline: downloaded files against the SHA-1 their uploader declared
+to Proton where it is recorded (`--fetch-digests` fetches it for takeout files), Docs and Sheets
+against the checksum taken when they were saved ([Integrity](docs/usage.md#integrity)).
+
 ## Headed vs headless
 
 The browser runs headed by default, because logging in to the web editor (including two-factor)
