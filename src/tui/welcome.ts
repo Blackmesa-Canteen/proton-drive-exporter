@@ -1,36 +1,15 @@
-import { intro, note } from '@clack/prompts';
+import { intro, log } from '@clack/prompts';
 
-import { getSymbols, type Symbols } from './symbols.js';
+/** One line: what this run does. The README carries the guarantees and the legal notes. */
+export const WELCOME_LINE =
+  'Read-only export of your Proton Drive: files through the official CLI, Docs and Sheets ' +
+  'through the Proton web editor.';
 
-export const TOOL_DOES: readonly string[] = [
-  "Exports files, device backups and photos with Proton's official proton-drive CLI.",
-  'Exports Proton Docs and Sheets as office files through the real Proton web editor.',
-  'Works one document at a time, at a human pace, in a browser window you can watch.',
-];
-
-export const TOOL_NEVER: readonly string[] = [
-  'Never changes anything in your Proton account: no uploads, renames, moves, trash or edits.',
-  'Never asks for, reads or stores your Proton password, tokens or cookies.',
-  'Never sends telemetry or contacts anything other than Proton.',
-];
-
-export const TOS_NOTE =
-  'Automation follows Proton Terms clause 2.10: traffic stays indistinguishable from a person ' +
-  'using the official apps. Exported files are plaintext; store them somewhere encrypted.';
-
-export function formatWelcome(symbols: Readonly<Symbols>): string {
-  return [
-    'What it does:',
-    ...TOOL_DOES.map((line) => `  ${symbols.bullet} ${line}`),
-    '',
-    'Guarantees:',
-    ...TOOL_NEVER.map((line) => `  ${symbols.bullet} ${line}`),
-    '',
-    TOS_NOTE,
-  ].join('\n');
+export function formatWelcome(): string {
+  return WELCOME_LINE;
 }
 
 export function renderWelcome(): void {
   intro('proton-drive-exporter');
-  note(formatWelcome(getSymbols()), 'Read-only export of your Proton Drive');
+  log.info(formatWelcome());
 }

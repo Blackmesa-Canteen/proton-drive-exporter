@@ -38,11 +38,11 @@ describe('symbols', () => {
 });
 
 describe('welcome', () => {
-  it('states the read-only and no-credential promises', () => {
-    const text = formatWelcome(ASCII_SYMBOLS);
-    expect(text).toContain('Never changes anything in your Proton account');
-    expect(text).toContain('Never asks for, reads or stores your Proton password');
-    expect(text).toContain('2.10');
+  it('is a single short line without disclaimers', () => {
+    const text = formatWelcome();
+    expect(text.split('\n')).toHaveLength(1);
+    expect(text).toContain('Read-only export');
+    expect(text).not.toMatch(/never|terms|2\.10/i);
   });
 });
 
