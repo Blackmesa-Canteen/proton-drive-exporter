@@ -28,6 +28,7 @@ export interface MockServer {
 const STATIC: Readonly<Record<string, [file: string, contentType: string]>> = {
   '/doc': ['doc.html', 'text/html; charset=utf-8'],
   '/editor.html': ['editor.html', 'text/html; charset=utf-8'],
+  '/sheet-editor.html': ['sheet-editor.html', 'text/html; charset=utf-8'],
   '/mock.js': ['mock.js', 'text/javascript; charset=utf-8'],
   [LOGIN_PATH]: ['login.html', 'text/html; charset=utf-8'],
   [BOUNCE_PATH]: ['bounce.html', 'text/html; charset=utf-8'],

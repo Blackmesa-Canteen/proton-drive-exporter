@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Sheets editor frame (mock)</title>
+    <style>
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        font-family: sans-serif;
+        margin: 0;
+      }
+      .bar {
+        display: flex;
+        gap: 0.5rem;
+        padding: 0.25rem 1rem;
+      }
+      .menu {
+        position: absolute;
+        top: 2rem;
+        left: 1rem;
+        display: flex;
+        flex-direction: column;
+        background: #fff;
+        border: 1px solid #999;
+        padding: 0.25rem;
+      }
+      .menu .menu {
+        top: 0;
+        left: 100%;
+      }
+      .menu button {
+        text-align: left;
+      }
+    </style>
+  </head>
+  <body>
+    <!--
+      Mock of the Sheets editor iframe (closed @proton-docs/sheets-editor on docs-editor.proton.me).
+      Menu labels from WebClients applications/docs-editor/src/app/Containers/adapters/sheets/
+      sheetsMessages/menus.ts. "Download logs" sits above "Download" on purpose: a non-exact name
+      match for "Download" would hit it first. Query parameters: see mock.js.
+    -->
+    <div id="bar" class="bar" hidden></div>
+    <div id="file-menu" class="menu" role="menu" aria-label="File" hidden>
+      <button type="button" role="menuitem" id="print">Print</button>
+      <button type="button" role="menuitem" id="logs">Download logs</button>
+      <div style="position: relative">
+        <button type="button" role="menuitem" aria-haspopup="menu" id="download">Download</button>
+        <div id="download-menu" class="menu" role="menu" aria-label="Download" hidden>
+          <button type="button" role="menuitem" data-format="xlsx">Microsoft Excel (.xlsx)</button>
+          <button type="button" role="menuitem" data-format="csv">
+            Comma Separated Values (.csv)
+          </button>
+          <button type="button" role="menuitem" data-format="tsv">
+            Tab Separated Values (.tsv)
+          </button>
+        </div>
+      </div>
+    </div>
+    <div id="grid" contenteditable="true">
+      A1: Mock spreadsheet. The exporter must never type here.
+    </div>
+    <div id="print-dialog" role="dialog" hidden>
+      Print dialog (the exporter must never get here)
+    </div>
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const report = (event) => {
+          void fetch('/__event', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...event,
+              where: 'sheet-editor',
+              t: Date.now(),
+              linkId: params.get('linkId'),
+              editorType: params.get('type'),
+            }),
+          });
+        };
+        document.addEventListener(
+          'click',
+          (event) => {
+            if (!event.isTrusted) return;
+            const target =
+              event.target instanceof Element
+                ? event.target.closest('[role="menuitem"], button')
+                : null;
+            report({
+              type: 'click',
+              role: target ? target.getAttribute('role') || 'button' : null,
+              name: target ? target.textContent.trim() : null,
+            });
+          },
+          true,
+        );
+        document.addEventListener(
+          'keydown',
+          (event) => report({ type: 'key', key: event.key }),
+          true,
+        );
+        document.getElementById('grid').addEventListener('input', () => report({ type: 'input' }));
+
+        const bar = document.getElementById('bar');
+        const fileMenu = document.getElementById('file-menu');
+        const downloadEntry = document.getElementById('download');
+        const downloadMenu = document.getElementById('download-menu');
+        const asButtons = params.get('menubar') === 'button';
+        const hoverOnly = params.get('submenu') === 'hover';
+        const close = () => {
+          fileMenu.hidden = true;
+          downloadMenu.hidden = true;
+        };
+
+        if (!asButtons) bar.setAttribute('role', 'menubar');
+        for (const label of ['File', 'Edit', 'View', 'Insert', 'Format', 'Data']) {
+          const entry = document.createElement('button');
+          entry.type = 'button';
+          entry.textContent = label;
+          if (!asButtons) entry.setAttribute('role', 'menuitem');
+          if (label === 'File') {
+            entry.addEventListener('click', () => {
+              fileMenu.hidden = !fileMenu.hidden;
+              downloadMenu.hidden = true;
+            });
+          }
+          bar.append(entry);
+        }
+        if (hoverOnly) {
+          downloadEntry.addEventListener('pointerenter', () => {
+            downloadMenu.hidden = false;
+          });
+        } else {
+          downloadEntry.addEventListener('click', () => {
+            downloadMenu.hidden = false;
+          });
+        }
+        for (const entry of downloadMenu.querySelectorAll('[data-format]')) {
+          entry.addEventListener('click', () => {
+            parent.postMessage(
+              { type: 'mock-sheets-download', format: entry.dataset.format },
+              location.origin,
+            );
+            close();
+          });
+        }
+        document.getElementById('print').addEventListener('click', () => {
+          document.getElementById('print-dialog').hidden = false;
+          close();
+        });
+        document.getElementById('logs').addEventListener('click', () => {
+          parent.postMessage({ type: 'mock-sheets-download', format: 'log' }, location.origin);
+          close();
+        });
+        setTimeout(
+          () => {
+            bar.hidden = false;
+          },
+          Number(params.get('menudelay') || 200),
+        );
+      })();
+    </script>
+  </body>
+</html>

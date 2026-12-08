@@ -1,7 +1,7 @@
 import { chmod, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 
 import type { DocsFormat, SheetsFormat } from '../config.js';
 import type { DocKind, QueuedDocument } from '../takeout/docsQueue.js';
@@ -23,17 +23,30 @@ import {
   DIALOG_SELECTOR,
   DisallowedClickError,
   DOWNLOAD_SUBMENU_TEST_ID,
+  HEADER_READY_TEST_IDS,
   NAME_DROPDOWN_TEST_ID,
+  SHEETS_DOWNLOAD_MENU_NAME,
+  SHEETS_FILE_MENU_NAME,
+  SHEETS_FORMAT_MENU_NAMES,
+  SHEETS_MENUBAR_ROLE,
   STATUS_TEST_IDS,
   TRASHED_TEXT,
+  byRoleName,
   byTestId,
   clickAllowed,
+  clickAllowedByName,
+  detectKindFromHeaderTestIds,
   detectKindFromTestIds,
   formatExtension,
   formatTestId,
+  hoverAllowedByName,
+  pickEditorFrame,
+  sheetsFormatMenuName,
   testIdSelector,
   type EditorKind,
   type ExportFormat,
+  type FrameCandidate,
+  type MenuRole,
 } from './selectors.js';
 import { DEFAULT_LOGIN_RULES, buildEditorUrl, isLoginUrl, type LoginRule } from './urls.js';
 
@@ -105,7 +118,10 @@ export interface ExportTuning {
   loginGraceMs: number;
   /** A visible match on a login URL means "log in" at once (no grace period). */
   loginFormSelector: string;
-  /** Until `document-name-dropdown` is visible (overall, including any login-URL hop). */
+  /**
+   * Until the editor header is visible: `document-name-dropdown` (Doc) or `sheet-name-input`
+   * (Sheet); overall, including any login-URL hop.
+   */
   readyTimeoutMs: number;
   /** For `page.waitForEvent('download')`. */
   downloadTimeoutMs: number;
@@ -122,7 +138,10 @@ export interface ExportTuning {
   /** Short pause between menu clicks (menu animation). */
   menuDelayMs: number;
   pollMs: number;
-  /** For child frames (the editor iframe) to finish loading; not fatal. */
+  /**
+   * For child frames (the editor iframe) to finish loading (not fatal), and for the Sheets editor
+   * frame with its File menu to be found (fatal for a Sheet).
+   */
   frameTimeoutMs: number;
 }
 
@@ -245,10 +264,15 @@ async function waitForSync(
   }
 }
 
+/** Selector of the header test ids that mean "editor ready": a Doc's dropdown or a Sheet's title. */
+const HEADER_READY_SELECTOR = HEADER_READY_TEST_IDS.map(testIdSelector).join(', ');
+
 /**
  * Polls until the editor is ready, a modal blocks it, or a login is needed.
- * Readiness = visible `document-name-dropdown` (the real header renders it only after the
- * document was decrypted and the editor initialised), child frames loaded, the realtime status
+ * Readiness = visible `document-name-dropdown` (Doc) or `sheet-name-input` (Sheet; the Sheets
+ * header returns early with a plain title input and has no dropdown). The real header renders
+ * either only after the document was decrypted and the editor initialised. Then child frames
+ * loaded, the realtime status
  * ready (`waitForSync`), then a short settle time during which a late modal still counts as
  * blocking.
  *
@@ -272,7 +296,7 @@ async function waitForEditor(
     if (loginSince === null) {
       const blocked = await blockingState(page);
       if (blocked !== null) return blocked;
-      if (await anyVisible(page, testIdSelector(NAME_DROPDOWN_TEST_ID))) {
+      if (await anyVisible(page, HEADER_READY_SELECTOR)) {
         await waitForFrames(page, tuning);
         const sync = await waitForSync(page, tuning);
         if (sync === 'timeout') {
@@ -290,7 +314,8 @@ async function waitForEditor(
     }
     if (Date.now() > deadline) {
       throw new EditorStepError(
-        `the editor did not show ${NAME_DROPDOWN_TEST_ID} within ${tuning.readyTimeoutMs / 1000} s` +
+        `the editor did not show ${HEADER_READY_TEST_IDS.join(' or ')} within ` +
+          `${tuning.readyTimeoutMs / 1000} s` +
           (loginSince !== null ? ' (the page was on a login URL without a login form)' : ''),
       );
     }
@@ -350,14 +375,175 @@ async function openDownloadMenu(
   }
 }
 
-/** Kind from the format entries visible in the open Download submenu. */
+/**
+ * Kind of the open document from the header: `sheet-name-input` (Sheet) or
+ * `document-name-dropdown` (Doc), without any click. Only when both are visible (and so the
+ * dropdown is present) the old method is the fallback: open the dropdown's Download submenu and
+ * read which format entries it offers.
+ */
 async function detectKind(page: Page, tuning: ExportTuning): Promise<EditorKind | 'unknown'> {
+  const header: string[] = [];
+  for (const id of HEADER_READY_TEST_IDS) {
+    if (await anyVisible(page, testIdSelector(id))) header.push(id);
+  }
+  const kind = detectKindFromHeaderTestIds(header);
+  if (kind !== 'unknown' || !header.includes(NAME_DROPDOWN_TEST_ID)) return kind;
   await openDownloadMenu(page, tuning, null);
   const present: string[] = [];
   for (const id of ALL_FORMAT_TEST_IDS) {
     if (await anyVisible(page, testIdSelector(id))) present.push(id);
   }
   return detectKindFromTestIds(present);
+}
+
+/** Visible menu entries with `role` and exactly `name` in `frame`; 0 when the frame went away. */
+async function countMenuEntries(frame: Frame, role: MenuRole, name: string): Promise<number> {
+  try {
+    return await byRoleName(frame, role, name).filter({ visible: true }).count();
+  } catch {
+    return 0;
+  }
+}
+
+/** Whether `frame` has a menubar or a "File" menu entry (menuitem or button). */
+async function frameHasMenu(frame: Frame): Promise<boolean> {
+  try {
+    if ((await frame.getByRole(SHEETS_MENUBAR_ROLE).count()) > 0) return true;
+  } catch {
+    return false;
+  }
+  return (
+    (await countMenuEntries(frame, 'menuitem', SHEETS_FILE_MENU_NAME)) > 0 ||
+    (await countMenuEntries(frame, 'button', SHEETS_FILE_MENU_NAME)) > 0
+  );
+}
+
+/**
+ * The Sheets editor iframe: the child frame on `docs-editor.proton.me`, otherwise the first child
+ * frame with a menubar or a "File" entry. Polls up to `frameTimeoutMs` (the editor may render its
+ * menu after the host header).
+ */
+async function findSheetsEditorFrame(page: Page, tuning: ExportTuning): Promise<Frame> {
+  const deadline = Date.now() + tuning.frameTimeoutMs;
+  for (;;) {
+    const frames = page.frames().filter((f) => f !== page.mainFrame() && !f.isDetached());
+    const candidates: FrameCandidate[] = frames.map((f) => ({ url: f.url() }));
+    let index = pickEditorFrame(candidates);
+    if (index === -1) {
+      for (const [i, frame] of frames.entries()) {
+        (candidates[i] as FrameCandidate).hasMenu = await frameHasMenu(frame);
+      }
+      index = pickEditorFrame(candidates);
+    }
+    const frame = frames[index];
+    if (frame !== undefined) return frame;
+    if (Date.now() > deadline) {
+      throw new EditorStepError(
+        `no Sheets editor frame with a File menu within ${tuning.frameTimeoutMs / 1000} s`,
+      );
+    }
+    await page.waitForTimeout(tuning.pollMs);
+  }
+}
+
+/** Role of the Sheets "File" entry: `menuitem`, or `button` as a fallback. Waits for either. */
+async function fileMenuRole(frame: Frame, tuning: ExportTuning): Promise<MenuRole> {
+  try {
+    await byRoleName(frame, 'menuitem', SHEETS_FILE_MENU_NAME)
+      .or(byRoleName(frame, 'button', SHEETS_FILE_MENU_NAME))
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: tuning.menuTimeoutMs });
+  } catch (error) {
+    throw new EditorStepError(
+      `the Sheets editor shows no "${SHEETS_FILE_MENU_NAME}" menu ` +
+        `(${error instanceof Error ? error.name : 'error'})`,
+    );
+  }
+  return (await countMenuEntries(frame, 'menuitem', SHEETS_FILE_MENU_NAME)) > 0
+    ? 'menuitem'
+    : 'button';
+}
+
+/** Whether a menuitem with one of `names` is visible now (no waiting). */
+async function anyMenuEntryVisible(frame: Frame, names: readonly string[]): Promise<boolean> {
+  for (const name of names) {
+    if ((await countMenuEntries(frame, 'menuitem', name)) > 0) return true;
+  }
+  return false;
+}
+
+/** Waits up to `timeoutMs` (> 0) for a visible menuitem with one of `names`; false on timeout. */
+async function waitForMenuEntry(
+  frame: Frame,
+  names: readonly string[],
+  timeoutMs: number,
+): Promise<boolean> {
+  const [first, ...rest] = names.map((name) => byRoleName(frame, 'menuitem', name));
+  if (first === undefined) return false;
+  const any = rest.reduce((locator, next) => locator.or(next), first);
+  try {
+    await any.filter({ visible: true }).first().waitFor({ state: 'visible', timeout: timeoutMs });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sheets: opens File > Download in the editor frame unless it is already open, then waits for
+ * the entry `formatName`. Clicks "File" (menuitem, or button as a fallback), then "Download";
+ * when the format entries do not appear after that click, hovers "Download" once (a submenu that
+ * opens on hover only). Returns false when the submenu is open but does not offer `formatName`.
+ */
+async function openSheetsDownloadMenu(
+  frame: Frame,
+  tuning: ExportTuning,
+  formatName: string,
+): Promise<boolean> {
+  const formatNames = Object.values(SHEETS_FORMAT_MENU_NAMES);
+  if (await anyMenuEntryVisible(frame, [formatName])) return true;
+  if (!(await anyMenuEntryVisible(frame, [SHEETS_DOWNLOAD_MENU_NAME]))) {
+    const role = await fileMenuRole(frame, tuning);
+    await clickAllowedByName(frame, role, SHEETS_FILE_MENU_NAME, tuning.menuTimeoutMs);
+    if (!(await waitForMenuEntry(frame, [SHEETS_DOWNLOAD_MENU_NAME], tuning.menuTimeoutMs))) {
+      throw new EditorStepError(`the Sheets "${SHEETS_FILE_MENU_NAME}" menu did not open`);
+    }
+    if (tuning.menuDelayMs > 0) await frame.waitForTimeout(tuning.menuDelayMs);
+  }
+  if (!(await anyMenuEntryVisible(frame, formatNames))) {
+    await clickAllowedByName(frame, 'menuitem', SHEETS_DOWNLOAD_MENU_NAME, tuning.menuTimeoutMs);
+    if (!(await waitForMenuEntry(frame, formatNames, tuning.menuTimeoutMs))) {
+      await hoverAllowedByName(frame, 'menuitem', SHEETS_DOWNLOAD_MENU_NAME, tuning.menuTimeoutMs);
+    }
+  }
+  if (await waitForMenuEntry(frame, [formatName], tuning.menuTimeoutMs)) return true;
+  if (await anyMenuEntryVisible(frame, formatNames)) return false;
+  throw new EditorStepError(
+    `the Sheets "${SHEETS_FILE_MENU_NAME} > ${SHEETS_DOWNLOAD_MENU_NAME}" submenu did not open`,
+  );
+}
+
+/**
+ * Opens the menu that offers `format` and returns the click that starts its download, or null
+ * when the menu does not offer it. Doc: the host's title dropdown (test ids). Sheet: the editor
+ * iframe's File > Download menu (accessible names).
+ */
+async function prepareFormatClick(
+  page: Page,
+  kind: EditorKind,
+  format: ExportFormat,
+  tuning: ExportTuning,
+): Promise<(() => Promise<void>) | null> {
+  if (kind === 'doc') {
+    const testId = formatTestId(kind, format);
+    if (!(await openDownloadMenu(page, tuning, testId))) return null;
+    return () => clickAllowed(page, testId, tuning.menuTimeoutMs);
+  }
+  const name = sheetsFormatMenuName(format);
+  const frame = await findSheetsEditorFrame(page, tuning);
+  if (!(await openSheetsDownloadMenu(frame, tuning, name))) return null;
+  return () => clickAllowedByName(frame, 'menuitem', name, tuning.menuTimeoutMs);
 }
 
 async function writeScreenshot(
@@ -388,15 +574,16 @@ async function downloadFormat(
   options: ExportDocumentOptions,
   tuning: ExportTuning,
 ): Promise<FormatOutcome> {
-  const testId = formatTestId(kind, format);
   const base = baseTargetPath(options.outDir, doc, format);
-  if (!(await openDownloadMenu(page, tuning, testId))) {
+  const choose = await prepareFormatClick(page, kind, format, tuning);
+  if (choose === null) {
     return { status: 'skipped', format, reason: 'format-unavailable' };
   }
 
+  // The Sheets editor asks the host page to download, so the event fires on the page either way.
   const downloadEvent = page.waitForEvent('download', { timeout: tuning.downloadTimeoutMs });
   downloadEvent.catch(() => undefined);
-  await clickAllowed(page, testId, tuning.menuTimeoutMs);
+  await choose();
   let download;
   try {
     download = await downloadEvent;
@@ -464,12 +651,14 @@ function describeError(error: unknown): string {
 
 /**
  * Exports one queued Doc or Sheet in every requested format through the real editor
- * (PLAN.md 3.2). Read-only: navigation plus clicks on allowlisted test ids, no keyboard.
+ * (PLAN.md 3.2). Read-only: navigation plus clicks on allowlisted test ids (Doc: the host's title
+ * dropdown) or allowlisted menu names (Sheet: File > Download in the editor iframe), no keyboard.
  *
  * - Resume: a format whose sidecar exists and whose file still matches its sha256 is skipped
  *   with `already-exported`.
- * - `unknown` kind: opened with `type=doc`, kind read from the Download submenu, and reloaded
- *   with `type=sheet` if it is a Sheet (ASSUMPTION: the editor shows the right menu either way).
+ * - `unknown` kind: opened with `type=doc`, kind read from the header (`sheet-name-input` or
+ *   `document-name-dropdown`, see `detectKind`), and reloaded with `type=sheet` if it is a Sheet
+ *   (ASSUMPTION: a Sheet opened with `type=doc` still renders its header).
  * - A visible modal before the menu is opened skips the document (`trashed` when it says
  *   "is in trash", `blocked-by-dialog` otherwise), with a screenshot if enabled.
  * - Errors are returned as `failed` outcomes (the caller retries); `LoginRequiredError` and
@@ -519,11 +708,11 @@ export async function exportDocument(
     if (pending === null) {
       const detected = await detectKind(page, tuning);
       if (detected === 'unknown') {
-        throw new EditorStepError('could not tell from the Download menu whether this is a Doc');
+        throw new EditorStepError('could not tell from the editor header whether this is a Doc');
       }
       kind = detected;
       result.kind = detected;
-      options.logger?.debug({ uid: doc.uid, kind }, 'kind detected from the Download menu');
+      options.logger?.debug({ uid: doc.uid, kind }, 'kind detected from the editor header');
       const split = await splitByResume(options.outDir, doc, formatsFor(kind, formats));
       result.outcomes.push(...split.done);
       if (split.pending.length === 0) return result;

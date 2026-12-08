@@ -4,7 +4,8 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 // Phase 2 is read-only in the browser (PLAN.md section 4): no keyboard, no typing, no form input,
-// no script injection, no cookie or storage access. Clicks only through clickAllowed().
+// no script injection, no cookie or storage access. Clicks and hovers only through the allowlisted
+// helpers in src/docsExport/selectors.ts (clickAllowed, clickAllowedByName, hoverAllowedByName).
 const BROWSER_FORBIDDEN_CALLS =
   '^(press|pressSequentially|type|fill|clear|insertText|dispatchEvent|evaluate|evaluateHandle|' +
   'evaluateAll|addInitScript|addScriptTag|exposeFunction|exposeBinding|dblclick|tap|check|uncheck|' +
@@ -90,14 +91,16 @@ export default tseslint.config(
         'error',
         ...browserRestrictions,
         {
-          selector: "CallExpression[callee.property.name='click']",
-          message: 'Click only through clickAllowed() in src/docsExport/selectors.ts.',
+          selector: 'CallExpression[callee.property.name=/^(click|hover)$/]',
+          message:
+            'Click or hover only through clickAllowed(), clickAllowedByName() or ' +
+            'hoverAllowedByName() in src/docsExport/selectors.ts.',
         },
       ],
     },
   },
   {
-    // clickAllowed() lives here, next to the allowlist it enforces.
+    // The click and hover helpers live here, next to the allowlists they enforce.
     files: ['src/docsExport/selectors.ts'],
     rules: { 'no-restricted-syntax': ['error', ...browserRestrictions] },
   },

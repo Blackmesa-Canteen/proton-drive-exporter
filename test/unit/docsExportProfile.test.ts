@@ -6,7 +6,11 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { launchErrorMessage, launchErrorSummary } from '../../src/docsExport/browser.js';
+import {
+  CHROMIUM_ARGS,
+  launchErrorMessage,
+  launchErrorSummary,
+} from '../../src/docsExport/browser.js';
 import {
   PROFILE_LOCK_FILES,
   ProfileError,
@@ -172,6 +176,12 @@ describe('stale profile locks', () => {
     const dir = path.join(tmp, 'browser-profile');
     await mkdir(dir);
     expect(await clearStaleProfileLocks(dir)).toEqual([]);
+  });
+});
+
+describe('browser launch arguments', () => {
+  it('hides the crash-restore bubble ("Restore pages?") after a hard kill', () => {
+    expect(CHROMIUM_ARGS).toEqual(['--hide-crash-restore-bubble']);
   });
 });
 

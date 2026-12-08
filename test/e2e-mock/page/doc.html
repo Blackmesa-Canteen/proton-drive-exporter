@@ -55,11 +55,14 @@
     <!--
       Mock of the Proton Docs host UI (WebClients applications/docs DocumentTitleDropdown.tsx).
       Same data-testids as the real app; behaviour is chosen with query parameters, see mock.js.
+      A Doc shows the title dropdown; a Sheet (kind=sheet) shows only the plain title input
+      `sheet-name-input`, and its Download lives in the editor iframe (sheet-editor.html).
     -->
     <header data-testid="docs-header">
       <button type="button" data-testid="document-name-dropdown" id="title-button" hidden>
         <span id="title"></span> &#9662;
       </button>
+      <input type="text" data-testid="sheet-name-input" id="sheet-name" aria-label="Name" hidden />
       <span>Mock editor</span>
       <span data-testid="status-container" id="status"></span>
     </header>
@@ -69,7 +72,7 @@
       <div id="submenu" class="submenu" hidden></div>
       <button type="button" data-testid="dropdown-move-to-trash">Move to trash</button>
     </div>
-    <main><iframe id="editor" title="Document editor" src="/editor.html"></iframe></main>
+    <main><iframe id="editor" title="Document editor"></iframe></main>
     <div id="modal" class="modal" role="dialog" hidden></div>
     <script src="/mock.js"></script>
   </body>

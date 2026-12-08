@@ -12,6 +12,12 @@ import { DEFAULT_ALLOWED_HOSTS, isAllowedRequestUrl } from './urls.js';
 
 export const VIEWPORT = { width: 1280, height: 900 } as const;
 
+/**
+ * Extra Chromium switches. `--hide-crash-restore-bubble`: no "Restore pages?" bubble after a run
+ * that ended with a hard kill (the persistent profile remembers the crash).
+ */
+export const CHROMIUM_ARGS: readonly string[] = ['--hide-crash-restore-bubble'];
+
 export class BrowserLaunchError extends Error {
   override readonly name = 'BrowserLaunchError';
 }
@@ -122,6 +128,7 @@ export const openBrowserSession: OpenBrowserSession = async (config, options = {
       acceptDownloads: true,
       viewport: VIEWPORT,
       serviceWorkers: 'block',
+      args: [...CHROMIUM_ARGS],
     });
   } catch (error) {
     await profile.dispose();

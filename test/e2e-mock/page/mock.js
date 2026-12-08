@@ -1,8 +1,14 @@
 // Mock of the Proton Docs host UI for the phase 2 e2e tests.
 //
 // Query parameters (besides the real type, mode, volumeId, linkId):
-//   kind=sheet         the node is a Sheet (Download offers xlsx/csv/tsv); default doc. The menu
-//                      follows the real node kind, not `type` (an assumption about the real app).
+//   kind=sheet         the node is a Sheet; default doc. Like the real host, a Sheet's header has
+//                      only the title input `sheet-name-input` (no dropdown, no download test ids);
+//                      the editor iframe is sheet-editor.html with its own File > Download menu,
+//                      which asks this page (postMessage) to download, like the real bridge. The
+//                      header follows the real node kind, not `type` (an assumption about the app).
+//   menubar=button     (Sheet) the editor's top-level entries are plain buttons, no menubar role.
+//   submenu=hover      (Sheet) File > Download opens its submenu on hover only (click ignored).
+//   menudelay=<ms>     (Sheet) time before the editor renders its menubar (default 200).
 //   title=<name>       document title; downloads are named "<title>.<ext>" like the real app.
 //   dialog=trashed     the uncloseable "<title> is in trash" modal; dialog=upsell: another modal.
 //   redirect=login     handled by the test server (302 to /account.proton.me/login).
@@ -11,7 +17,7 @@
 //   hopafter=<ms>      <ms> after the header appears, the page goes through the SSO-hop page
 //                      and comes back (without hopafter): a hop after readiness.
 //   external=<url>     the page requests <url> (must be blocked by the origin allowlist).
-//   nodownload=1       format entries do nothing (download never starts).
+//   nodownload=1       format entries do nothing (download never starts; Sheets too).
 //   noodt=1            Docs menu without download-odt (feature flag off).
 //   delay=<ms>         time before the header appears (default 300).
 //   status=<state>     realtime status (ConnectionStatus.tsx test ids). Default: connecting from
@@ -61,6 +67,16 @@
   }
 
   const button = document.getElementById('title-button');
+  const sheetName = document.getElementById('sheet-name');
+  const editor = document.getElementById('editor');
+  editor.src = kind === 'sheet' ? `/sheet-editor.html${location.search}` : '/editor.html';
+  sheetName.addEventListener('input', () => report({ type: 'input', where: 'sheet-name-input' }));
+  // The Sheets editor frame asks the host to download (mirrors handleFileMenuAction).
+  window.addEventListener('message', (event) => {
+    if (event.origin !== location.origin || event.source !== editor.contentWindow) return;
+    const data = event.data;
+    if (kind === 'sheet' && data && data.type === 'mock-sheets-download') download(data.format);
+  });
   const menu = document.getElementById('menu');
   const submenu = document.getElementById('submenu');
   const modal = document.getElementById('modal');
@@ -129,8 +145,13 @@
   });
 
   setTimeout(() => {
-    document.getElementById('title').textContent = title;
-    button.hidden = false;
+    if (kind === 'sheet') {
+      sheetName.value = title;
+      sheetName.hidden = false;
+    } else {
+      document.getElementById('title').textContent = title;
+      button.hidden = false;
+    }
     const dialog = params.get('dialog');
     if (dialog === 'trashed') {
       modal.innerHTML = '';

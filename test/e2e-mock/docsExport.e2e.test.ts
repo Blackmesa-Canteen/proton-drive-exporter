@@ -21,7 +21,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { resolveConfig, type ExportConfig, type RawCliOptions } from '../../src/config.js';
 import {
+  CLICKABLE_MENU_NAMES,
   CLICKABLE_TEST_IDS,
+  FORBIDDEN_MENU_NAMES,
   LoginRequiredError,
   SidecarSchema,
   buildEditorUrl,
@@ -140,20 +142,36 @@ function harness(
   return h;
 }
 
-/** Read-only proof from the mock's own event log: no key, no input, allowlisted clicks only. */
+const SHEET_FRAME = 'sheet-editor';
+
+/**
+ * Read-only proof from the mock's own event log (host page and Sheets editor frame): no key, no
+ * input, and clicks only on allowlisted test ids (host) or allowlisted menu names (frame).
+ * Returns the clicks in order: the test id for a host click, the accessible name for a frame click.
+ */
 function expectReadOnly(): (string | null)[] {
-  const clicks = server.events
-    .filter((event) => event.type === 'click')
-    .map((event) => event.testId as string | null);
+  const clickEvents = server.events.filter((event) => event.type === 'click');
   expect(
     server.events.filter((event) => event.type !== 'click' && event.type !== 'status'),
   ).toEqual([]);
-  for (const testId of clicks) {
+  return clickEvents.map((event) => {
+    if (event.where === SHEET_FRAME) {
+      const name = event.name as string | null;
+      expect(FORBIDDEN_MENU_NAMES).not.toContain(name);
+      expect(CLICKABLE_MENU_NAMES.has(name ?? '')).toBe(true);
+      expect(['menuitem', 'button']).toContain(event.role);
+      return name;
+    }
+    const testId = event.testId as string | null;
     expect(testId).not.toBe('download-pdf');
     expect(CLICKABLE_TEST_IDS.has(testId ?? '')).toBe(true);
-  }
-  return clicks;
+    return testId;
+  });
 }
+
+const XLSX = 'Microsoft Excel (.xlsx)';
+const CSV = 'Comma Separated Values (.csv)';
+const TSV = 'Tab Separated Values (.tsv)';
 
 async function fileMode(file: string): Promise<number> {
   return (await stat(file)).mode & 0o777;
@@ -191,6 +209,39 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
         page.getByTestId('download-docx').click(),
       ]);
       expect(download.suggestedFilename()).toBe('Meeting notes.docx');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('the Sheet mock: title input only, File menu in the iframe, and real traps', async () => {
+    variants.set('sheetM', { kind: 'sheet', title: 'Budget 2026' });
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.goto(tuning().editorUrlFor?.(doc('sheetM'), 'sheet') ?? '');
+      await page.getByTestId('sheet-name-input').waitFor();
+      expect(await page.getByTestId('document-name-dropdown').isVisible()).toBe(false);
+      expect(await page.locator('[data-testid^="download-"]').count()).toBe(0);
+      const frame = page.frameLocator('#editor');
+      await frame.getByRole('menubar').getByRole('menuitem', { name: 'File', exact: true }).click();
+      // A non-exact match for "Download" would pick "Download logs" first.
+      await expect
+        .poll(() => frame.getByRole('menuitem', { name: 'Download' }).first().textContent())
+        .toBe('Download logs');
+      await frame.getByRole('menuitem', { name: 'Download', exact: true }).click();
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        frame.getByRole('menuitem', { name: XLSX, exact: true }).click(),
+      ]);
+      expect(download.suggestedFilename()).toBe('Budget 2026.xlsx');
+      // Control: "Download logs" really downloads something else in the mock.
+      await frame.getByRole('menuitem', { name: 'File', exact: true }).click();
+      const [logs] = await Promise.all([
+        page.waitForEvent('download'),
+        frame.getByRole('menuitem', { name: 'Download logs', exact: true }).click(),
+      ]);
+      expect(logs.suggestedFilename()).toBe('Budget 2026.log');
     } finally {
       await browser.close();
     }
@@ -235,15 +286,80 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
     expect(h.sessions).toBe(1);
     expect(h.sleeps).toEqual([1000]);
     const clicks = expectReadOnly();
+    // The Doc through the host dropdown (test ids), the Sheet through the iframe menu (names).
     expect(new Set(clicks)).toEqual(
       new Set([
         'document-name-dropdown',
         'dropdown-download',
         'download-docx',
         'download-md',
-        'download-xlsx',
+        'File',
+        'Download',
+        XLSX,
       ]),
     );
+    const docClicks = server.events.filter((e) => e.type === 'click' && e.linkId === 'docA');
+    expect(docClicks.every((e) => e.where === undefined)).toBe(true);
+    const sheetClicks = server.events.filter((e) => e.type === 'click' && e.linkId === 'sheetB');
+    expect(sheetClicks.map((e) => [e.where, e.role, e.name])).toEqual([
+      [SHEET_FRAME, 'menuitem', 'File'],
+      [SHEET_FRAME, 'menuitem', 'Download'],
+      [SHEET_FRAME, 'menuitem', XLSX],
+    ]);
+  });
+
+  it('exports a Sheet as xlsx and csv through File > Download in the editor iframe', async () => {
+    variants.set('sheetN', { kind: 'sheet', title: 'Budget 2026' });
+    const h = harness();
+    const report = await runDocsExport(
+      [doc('sheetN', { kind: 'sheet', relativePath: 'Finance/Budget 2026' })],
+      config({ sheetsFormats: ['xlsx', 'csv'] }),
+      h.deps,
+    );
+    expect(report.failed).toEqual([]);
+    expect(report.exported.map((e) => [e.kind, e.format, e.file])).toEqual([
+      ['sheet', 'xlsx', 'my-files/Finance/Budget 2026.xlsx'],
+      ['sheet', 'csv', 'my-files/Finance/Budget 2026.csv'],
+    ]);
+    const xlsx = await readFile(path.join(outDir, 'my-files/Finance/Budget 2026.xlsx'));
+    expect(xlsx.subarray(0, 2).toString()).toBe('PK');
+    expect(await readFile(path.join(outDir, 'my-files/Finance/Budget 2026.csv'), 'utf8')).toBe(
+      'a,b\n1,2\n',
+    );
+    for (const entry of report.exported) {
+      const sidecar = SidecarSchema.parse(
+        JSON.parse(await readFile(sidecarPath(path.join(outDir, entry.file)), 'utf8')),
+      );
+      expect(sidecar).toMatchObject({ kind: 'sheet', format: entry.format });
+      expect(sidecar.editorUrl).toContain('type=sheet');
+    }
+    // Exactly File > Download > format, twice (the menu closes after a choice), all inside the
+    // editor frame; nothing on the host page, never "Print" or "Download logs", no key or input.
+    expect(expectReadOnly()).toEqual(['File', 'Download', XLSX, 'File', 'Download', CSV]);
+    expect(
+      server.events.filter((e) => e.type === 'click').every((e) => e.where === SHEET_FRAME),
+    ).toBe(true);
+  });
+
+  it('Sheet fallbacks: File as a plain button, a Download submenu that opens on hover', async () => {
+    variants.set('sheetO', { kind: 'sheet', menubar: 'button', submenu: 'hover', title: 'T' });
+    const report = await runDocsExport(
+      [doc('sheetO', { kind: 'sheet' })],
+      config({ sheetsFormats: ['tsv'] }),
+      harness().deps,
+    );
+    expect(report.failed).toEqual([]);
+    expect(report.exported.map((e) => e.file)).toEqual(['my-files/Folder/sheetO.tsv']);
+    expect(await readFile(path.join(outDir, 'my-files/Folder/sheetO.tsv'), 'utf8')).toBe(
+      'a\tb\n1\t2\n',
+    );
+    const clicks = server.events.filter((e) => e.type === 'click');
+    expect(clicks.map((e) => [e.role, e.name])).toEqual([
+      ['button', 'File'],
+      ['menuitem', 'Download'],
+      ['menuitem', TSV],
+    ]);
+    expectReadOnly();
   });
 
   it('exports only after the realtime status is ready (changes-info-e2e-encrypted)', async () => {
@@ -289,7 +405,7 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
     expect(expectReadOnly()).toEqual([]);
   });
 
-  it('detects the kind of an unknown document and reopens a Sheet with type=sheet', async () => {
+  it('an unknown document is a Sheet when the header shows sheet-name-input', async () => {
     variants.set('unknownC', { kind: 'sheet', title: 'Plan' });
     const h = harness();
     const report = await runDocsExport(
@@ -311,7 +427,28 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
     );
     expect(sidecar.kind).toBe('sheet');
     expect(sidecar.editorUrl).toContain('type=sheet');
-    expectReadOnly();
+    // The kind came from the header alone: nothing was clicked while the page had type=doc.
+    expect(server.events.filter((e) => e.type === 'click' && e.editorType === 'doc')).toEqual([]);
+    expect(expectReadOnly()).toEqual(['File', 'Download', XLSX]);
+  });
+
+  it('an unknown document is a Doc when the header shows document-name-dropdown', async () => {
+    variants.set('unknownP', { title: 'Plan' });
+    const report = await runDocsExport(
+      [doc('unknownP', { kind: 'unknown' })],
+      config(),
+      harness().deps,
+    );
+    expect(report.exported.map((e) => [e.kind, e.format])).toEqual([['doc', 'docx']]);
+    const types = server.hits
+      .filter((hit) => hit.path === '/doc' && hit.params.linkId === 'unknownP')
+      .map((hit) => hit.params.type);
+    expect(types).toEqual(['doc']);
+    expect(expectReadOnly()).toEqual([
+      'document-name-dropdown',
+      'dropdown-download',
+      'download-docx',
+    ]);
   });
 
   it('skips a trashed document and one behind another dialog, with screenshots', async () => {
