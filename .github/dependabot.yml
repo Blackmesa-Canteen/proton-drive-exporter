@@ -8,6 +8,10 @@ updates:
     open-pull-requests-limit: 10
     commit-message:
       prefix: deps
+    ignore:
+      # typescript-eslint supports TypeScript <6.1 only; majors of typescript must wait for it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       # Patch and minor bumps of dev dependencies arrive as one PR.
       dev-dependencies:
