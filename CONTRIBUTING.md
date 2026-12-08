@@ -23,7 +23,7 @@ and a test proving the guarantee still holds.
 Requirements: Node.js 22 LTS or newer (see `.nvmrc`) and pnpm through Corepack.
 
 ```sh
-corepack enable pnpm   # uses the pnpm version pinned in package.json
+npm install -g pnpm@12   # the exact version is pinned in package.json (packageManager)
 pnpm install
 ```
 

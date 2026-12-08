@@ -14,10 +14,11 @@ chmod +x pde
 `./pde` passes every argument unchanged to the tool (see [usage.md](usage.md)); with no argument it
 runs a full export. Two environment variables change its behaviour:
 
-| Variable         | Default                                                  |
-| ---------------- | -------------------------------------------------------- |
-| `PDE_IMAGE`      | `ghcr.io/blackmesa-canteen/proton-drive-exporter:latest` |
-| `PDE_EXPORT_DIR` | `./proton-drive-export`                                  |
+| Variable           | Default                                                       |
+| ------------------ | ------------------------------------------------------------- |
+| `PDE_IMAGE`        | `ghcr.io/blackmesa-canteen/proton-drive-exporter:latest`      |
+| `PDE_EXPORT_DIR`   | `./proton-drive-export`                                       |
+| `PDE_NO_AUTO_OPEN` | unset; `1` stops `./pde` from opening the viewer in a browser |
 
 ## What happens in a run
 
@@ -50,9 +51,10 @@ runs a full export. Two environment variables change its behaviour:
 3. **Viewer.** Only when the run opens a browser (not for `--dry-run`, `--verify`, `--skip-docs`,
    `--help`, `--version` or `--headless`) the entrypoint starts a virtual display and a web
    viewer, and prints once:
-   `Browser window: open http://127.0.0.1:6080/vnc.html?autoconnect=1 (password: ...)`.
-   Open that in your browser to watch the export and to log in to the Proton web editor (including
-   two-factor) when the tool asks you to.
+   `Browser window: open http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale#password=... (password: ...)`.
+   `./pde` opens that address in your default browser by itself once the viewer answers (see
+   [The viewer](#the-viewer)). Use it to watch the export and to log in to the Proton web editor
+   (including two-factor) when the tool asks you to.
 4. **Export.** The tool runs with `--out /data/export` unless you pass `--out` yourself.
 
 Logging out is the tool's own `--logout-after`: it runs `proton-drive auth logout` (removes the
@@ -98,6 +100,28 @@ The tool itself never reads either.
   x11vnc. It is the only published port, and `./pde` publishes it on `127.0.0.1:6080` only, never
   on all interfaces: the viewer is plain HTTP and must not leave your machine.
 - Two runs at the same time would both want port 6080; run one at a time.
+- The browser runs inside the container on this machine; the viewer is reachable only from this
+  machine, with a one-time password. Choosing 'remember me' keeps the login in the pde-browser
+  volume on this disk; --logout-after removes it.
+
+### Opening the viewer automatically
+
+`./pde` makes the one-time viewer password itself (8 letters and digits from `/dev/urandom`) and
+hands it to the container as `PDE_VIEWER_PASSWORD` (by name, so it never appears on a command
+line); the entrypoint uses it, or makes its own when the variable is not set. Before starting the
+container, `./pde` starts a small background watcher that asks `http://127.0.0.1:6080/vnc.html`
+once a second (quietly, for up to 30 minutes). When the viewer first answers, the watcher opens
+`http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale#password=<pw>` with `xdg-open`
+(Linux), `open` (macOS) or `start` (Git Bash on Windows), or prints that address when none of
+these exists. It never reads the container's output, and it is stopped when the container exits.
+`PDE_NO_AUTO_OPEN=1` turns it off; without `curl` on the host it is off too.
+
+noVNC 1.7.0 still honours a `password` setting from the address (checked in the image:
+`app/ui.js` `initSetting('password')` reads it through `getConfigVar`, the fragment before the
+query, and keeps it in memory, not in local storage). The password therefore goes in the
+`#fragment`, which the browser never sends to the server, and the tab connects without typing.
+It is a one-time password for a viewer that only listens on 127.0.0.1, so carrying it in the
+address is acceptable; it may stay in your browser history but is useless after the run.
 
 ## Hardening and platform notes
 

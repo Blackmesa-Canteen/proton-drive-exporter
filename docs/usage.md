@@ -69,7 +69,10 @@ proton-drive-exporter --out ~/Exports/proton --only-docs   # Docs and Sheets onl
 - After phase 1 the tool asks "Export N Docs/Sheets through the web editor?" and opens a browser
   window. Each document is opened in the real Proton editor
   (`https://docs.proton.me/doc?type=doc|sheet&mode=open&volumeId=...&linkId=...`), and the tool
-  clicks the document title menu, **Download**, and the chosen format.
+  clicks the document title menu, **Download**, and the chosen format. It clicks only once the
+  editor header is shown (Proton renders it after the document is decrypted) and the status area
+  says the document is end-to-end encrypted and in sync; an offline or sync-error state counts as a
+  failed attempt.
 - One tab, one document at a time, a random pause between documents (`--pace`, default 2-5 s,
   never less than 1 s). A failed document is tried up to 3 times, waiting 30 s and then 2 minutes;
   after the third failure it is recorded as failed and the tool waits 5 minutes before the next
@@ -81,6 +84,9 @@ proton-drive-exporter --out ~/Exports/proton --only-docs   # Docs and Sheets onl
   URL and tool version.
 - Re-running is safe: a document whose `.manifest.json` exists and whose file still has the
   recorded SHA-256 is skipped without opening the browser.
+- `exporter-manifest.json` is rewritten after every document (`phase2.status` `in-progress`), so it
+  always lists what is finished. Ctrl-C stops phase 2, records `aborted` ("interrupted by the
+  user") with the documents finished so far, and exits with code 130.
 - A document that opens behind a dialog (for example "is in trash") is skipped and a screenshot is
   saved under `<out>/_errors/` (unless `--no-screenshots`).
 - `--only-docs` skips preflight and phase 1 and reads the queue from `<out>/exporter-manifest.json`,
@@ -108,7 +114,9 @@ The tool never logs in for you and never sees your password. The browser keeps i
 by default `~/.local/share/proton-drive-exporter/browser-profile` on Linux (`$XDG_DATA_HOME` is
 respected; other systems use their usual data folder), with mode 0700. If Proton shows its login
 page, the tool pauses with "Log in in the browser window, then press Enter": log in (including
-two-factor) in that window yourself, then press Enter.
+two-factor) in that window yourself, then press Enter. Proton's apps briefly pass through
+`account.proton.me` on their own (a spinner, no form) when a document opens; that is not a login,
+and the tool only asks when a sign-in form shows or the page stays there for 20 s.
 
 The browser runs headed (a real window) by default, because that login must be done by you and
 because headless Chromium identifies itself as headless. Once the profile holds a session,

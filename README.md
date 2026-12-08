@@ -42,7 +42,7 @@ The image includes the official CLI and the browser. Details: [docs/container.md
 once; the tool refuses a binary whose checksum is not pinned in `cli-checksums.json`.
 
 ```sh
-corepack enable pnpm && pnpm install && pnpm build
+npm install -g pnpm@12 && pnpm install && pnpm build
 pnpm exec playwright install chromium      # browser for Docs and Sheets
 node dist/cli.js --help                    # later: npx proton-drive-exporter
 ```
@@ -66,7 +66,9 @@ open in your own browser. Every flag and behaviour: [docs/usage.md](docs/usage.m
 
 The browser runs headed by default, because logging in to the web editor (including two-factor)
 is done by you, in that window; in the container you watch it at http://127.0.0.1:6080.
-Once you are logged in, `--headless` works for later runs.
+Once you are logged in, `--headless` works for later runs. In the container the browser and its
+saved login stay on this machine (the viewer is local-only, with a one-time password); see
+[docs/container.md](docs/container.md#the-viewer).
 
 ## Legal and fair use
 

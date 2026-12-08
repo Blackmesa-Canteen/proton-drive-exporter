@@ -75,6 +75,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capabilities, `no-new-privileges`) and forwards every argument to the tool. See
   `docs/container.md`.
 - `docs/usage.md`: every flag and behaviour, moved out of the README.
+- `./pde` opens the browser viewer in your default browser once it answers (`xdg-open`, `open` or
+  `start`; the address is printed when none exists), already connected: the wrapper makes the
+  one-time viewer password, passes it to the container as `PDE_VIEWER_PASSWORD`, and puts it in
+  the address fragment (noVNC 1.7.0 reads it there). `PDE_NO_AUTO_OPEN=1` turns this off.
+- Short notices at the moment they matter: before `proton-drive auth login` in the container (the
+  tool never sees your password; the session stays in the `pde-session` volume), in the phase 2
+  panel (where the browser runs and where its login is kept, and where to sign in), in the takeout
+  panel (downloads are written unencrypted to the output folder), and at the end of a run that
+  exported files (keep them on an encrypted disk).
 
 ### Changed
 
@@ -92,3 +101,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   section.
 - `exporter-manifest.json`: `phase2.status` is now `pending`, `completed`,
   `completed-with-errors` or `aborted` (was `not-implemented`), and `phase2.report` was added.
+- Phase 2 waits for Proton's own readiness signals before it opens the menu: the editor header
+  (rendered only after the document is decrypted), then the realtime status
+  `changes-info-e2e-encrypted` with no connecting or saving spinner (up to 20 s, then it goes on
+  anyway). An offline or sync-error indicator is a retryable failure at once. The fixed settle time
+  drops from 1.5 s to 0.3 s; the editor readiness timeout rises from 60 s to 120 s.
+- `exporter-manifest.json`: new `phase2.status` `in-progress`, written before the first document
+  and after every document, so the manifest always lists what is finished (format version
+  unchanged).
+
+### Fixed
+
+- Phase 2 asked to log in again on every document although the session was valid: Proton's apps
+  pass through `account.proton.me` (a spinner, no form) on navigation, and any login URL counted as
+  "login required". Now a login URL counts at once only with a visible sign-in form, otherwise
+  only after it stays there for 20 s (`loginGraceMs`); the same rule applies after readiness.
+- Ctrl-C during phase 2 left `exporter-manifest.json` from the previous run. Phase 2 now records
+  `aborted` ("interrupted by the user") with the documents finished so far and exits with code
+  130, also when the interactive spinner turns Ctrl-C into an exit of its own.

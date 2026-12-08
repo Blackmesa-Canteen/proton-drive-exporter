@@ -8,11 +8,12 @@
 # Build: compile TypeScript, then install production dependencies only into a clean folder.
 # ---------------------------------------------------------------------------------------------
 FROM docker.io/library/node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS build
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-    CI=true
+ENV CI=true
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN corepack enable pnpm && pnpm install --frozen-lockfile
+# Node 25+ images no longer ship corepack; install the pnpm version pinned in package.json.
+RUN npm install -g "pnpm@$(node -p "require('./package.json').packageManager.split('@')[1]")" \
+    && pnpm install --frozen-lockfile
 COPY tsconfig.json ./
 COPY src ./src
 RUN pnpm build
