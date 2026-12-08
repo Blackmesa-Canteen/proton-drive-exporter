@@ -216,9 +216,10 @@ proton-drive-exporter --only-docs --uid '<volumeId>~<linkId>'   # one document f
   exported again beside the earlier file (next free suffix; counted as "re-exported (changed in
   Proton)"). If the new file has the same content fingerprint as the earlier one, it is deleted
   and the earlier sidecar takes the new time ("unchanged (content identical, time updated)"). The
-  fingerprint ignores export timestamps: for zip formats (docx, xlsx, odt) it is the list of
-  entry names, CRC-32s and sizes without `docProps/core.xml`, `docProps/app.xml` and `meta.xml`;
-  for other formats the SHA-256. `--only-docs` uses the queue and times of the last phase 1 or
+  fingerprint ignores what the editor changes on every export: for zip formats (docx, xlsx, odt)
+  the unpacked entries are compared without entry times, `docProps/core.xml`, `docProps/app.xml`
+  and `meta.xml`, with relationship ids and image file names (random per Docs export) replaced
+  by what they point to; other formats by SHA-256. `--only-docs` uses the queue and times of the last phase 1 or
   dry run. Sidecars from builds before 0.1.0 lack `sourceModifiedAt`: such a document is exported
   once more (and discarded again if unchanged).
 - **Checkpoints:** `exporter-manifest.json` is rewritten after every document

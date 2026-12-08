@@ -164,9 +164,10 @@ Nothing yet.
   `-1`, `-2` suffix, the earlier file is kept). `phase2.report.exported[].previousFile` names the
   earlier export, and the summary counts "re-exported (changed in Proton)". A re-export with the
   same content as the earlier file is deleted again right away (compared by `contentFingerprint`:
-  for docx/xlsx/odt/ods the zip entries' names, CRC-32 and sizes, ignoring entry times and
-  `docProps/core.xml`/`app.xml`, which the editor fills with the export time; other formats by
-  SHA-256; stored in the sidecar as `contentFingerprint`), the
+  for docx/xlsx/odt/ods the unpacked zip entries, ignoring entry times, `docProps/core.xml` and
+  `app.xml` (the export time), the random relationship ids and the random image names Proton's
+  Docs exporter draws per export; other formats by SHA-256; stored in the sidecar as
+  `contentFingerprint` with its algorithm, `ooxml1:` or `sha256:`), the
   earlier sidecar gets the new `sourceModifiedAt` and a `confirmedUnchangedAt`, and the document is
   counted as "unchanged (content identical, time updated)" (skip reason `content-unchanged`), so
   a time that moved without an edit leaves no duplicate.
@@ -239,6 +240,10 @@ Nothing yet.
 - The dry-run pace note gives the new timing (about 1 s per folder after a 5 s start).
 
 ### Fixed
+
+- The `--path` download progress could show more on disk than the total ("3.3 MiB of 3.2 MiB")
+  because earlier Docs/Sheets exports and their manifests in the same folders were counted. It
+  now sums only the files the listing expects, and never shows more than the total.
 
 - Phase 2 hung on every Proton Sheet at "opening in the editor" until the ready timeout: a Sheet's
   header has no `document-name-dropdown` (only a plain title input, `sheet-name-input`), so the

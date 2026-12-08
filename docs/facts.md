@@ -412,12 +412,25 @@ only counts were printed: 5 entries, 2 folders, 3 files, no unreadable names).
   unchanged content are NOT byte-identical. Every zip entry of the exported docx and xlsx carries
   the export time as its entry timestamp, and `docProps/core.xml` holds `dcterms:created` and
   `dcterms:modified` equal to the export time (creator "Un-named" in the docx, "Rows n Columns" in
-  the xlsx). Hence `contentFingerprint` (src/docsExport/output.ts): for a zip container, the
-  sorted (name, CRC-32, uncompressed size) of its central directory without `docProps/core.xml`,
-  `docProps/app.xml` (and `meta.xml` for OpenDocument, an assumption: no real odt/ods export was
-  inspected); other formats by SHA-256. Not yet checked: that no other part of a real export
-  (for example `word/document.xml` or `xl/workbook.xml`) also carries a per-export value; if one
-  does, an unchanged document whose time moved is still kept twice.
+  the xlsx).
+- VERIFIED 2026-12-08 (maintainer, diff of two docx exports of the unchanged test Doc): Proton's
+  Docs exporter draws new random relationship ids on every export (a hyperlink's `r:id` in
+  `word/document.xml` and its `Id` in `word/_rels/document.xml.rels`, e.g.
+  `rIdpwxm3mohqtgkucb_g8gcs` then `rIdqtk_tq4ppsbf0atyg1j3w`) and new random media names
+  (`word/media/<random>.png`, four images, same bytes under new names). Nothing else differed
+  apart from `docProps/core.xml`. The Sheets (xlsx) export of the unchanged Sheet is
+  deterministic except `docProps/core.xml`; the earlier entry-name/CRC comparison already judged
+  it identical in a real run.
+- Hence `contentFingerprint` (src/docsExport/fingerprint.ts, `ooxml1:`): a zip container's entries
+  are unpacked (stored or deflated, standard library only) and normalised: media entries count by
+  folder and SHA-256 of their bytes instead of their name; each relationship `Id` is replaced by a
+  canonical id from its `Type` and `Target` (a media target by that media's hash), in the `.rels`
+  file and in the attributes of its XML part; `docProps/core.xml`, `docProps/app.xml` and `meta.xml`
+  (OpenDocument, an assumption: no real odt/ods export was inspected) are left out. A zip it cannot
+  unpack falls back to the directory's names, CRC-32 and sizes (`zipcrc1:`); other formats are
+  their SHA-256 (`sha256:`). The sidecar stores it with this prefix; a stored value of another
+  algorithm is recomputed from the earlier file. Not yet confirmed by a real run after this change:
+  that the unchanged test Doc is now judged identical.
 - UNKNOWN: whether renaming or moving a Doc changes its `modificationTime` (it would cause one
   harmless re-export) and whether every content edit does (if not, a change could be missed).
 - Not verified: the shape of `/devices` listing elements (the picker reads a device's name like
