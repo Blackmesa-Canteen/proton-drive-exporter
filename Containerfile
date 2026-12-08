@@ -50,7 +50,10 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
 
 # Display, viewer, session store and tools. No window manager: Chromium renders without one
 # (checked when this file was written, see docs/container.md).
+# Debian security updates are applied at build time: the pinned base image digest can be days
+# or weeks behind the security archive, and the release workflow builds without cache for tags.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
        ca-certificates curl jq tini gnupg pass xvfb x11vnc websockify \
     && rm -rf /var/lib/apt/lists/*
