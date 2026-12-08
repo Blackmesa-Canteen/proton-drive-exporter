@@ -2,18 +2,26 @@ name: Release
 
 # Runs when a `v*` tag is pushed. Simple on purpose; it will be tuned later.
 #
-# What it does: test + build, generate a CycloneDX SBOM, pack the npm tarball and
-# record its SHA-256, create a GitHub release with the SBOM and checksums attached,
-# then publish that exact tarball to npm with provenance (`npm publish <tarball>`, not a
-# repack by `pnpm publish`), so the published artefact matches SHA256SUMS.txt.
+# What it does: test + build, generate a CycloneDX SBOM, pack the npm tarball, copy the
+# container wrapper `scripts/pde`, record the SHA-256 of all of them in SHA256SUMS.txt, attest
+# their build provenance, create a GitHub release with these files attached, then publish that
+# exact tarball to npm with provenance (`npm publish <tarball>`, not a repack by `pnpm publish`),
+# so the published artefact matches SHA256SUMS.txt.
+#
+# Users download the wrapper from the release, not from `main`:
+#   https://github.com/<owner>/<repo>/releases/download/v<version>/pde
+# and check it against SHA256SUMS.txt (and, with the gh CLI, `gh attestation verify pde --repo
+# <owner>/<repo>`). The script's PDE_VERSION must equal the tag, so it runs the image of the
+# same release.
 #
 # Prerequisite: the repository secret NPM_TOKEN (an npm automation/granular token with
 # publish rights) MUST exist, otherwise the publish step fails (continue-on-error is
 # false, so the whole run goes red on purpose). GitHub cannot test a secret in `if:`.
 # If you switch to npm trusted publishing (OIDC), remove NODE_AUTH_TOKEN below.
 #
-# `id-token: write` is required for `--provenance` (npm provenance attestation).
-# The tag must match the `version` in package.json.
+# `id-token: write` is required for `--provenance` (npm provenance attestation) and for the
+# release-asset attestation, which also needs `attestations: write`.
+# The tag must match the `version` in package.json and PDE_VERSION in scripts/pde.
 
 on:
   push:
@@ -34,7 +42,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write # create the GitHub release
-      id-token: write # npm provenance
+      id-token: write # npm provenance and the release-asset attestation (OIDC)
+      attestations: write # build provenance attestation for the release assets
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,13 +62,19 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
 
-      - name: Check tag matches package.json version
+      - name: Check tag matches package.json and scripts/pde versions
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           version="$(node -p "require('./package.json').version")"
           if [ "v${version}" != "${TAG}" ]; then
             echo "Tag ${TAG} does not match package.json version v${version}" >&2
+            exit 1
+          fi
+          pde_version="$(sed -nE 's/^readonly PDE_VERSION=([0-9A-Za-z.+-]+)$/\1/p' scripts/pde)"
+          if [ "${pde_version}" != "${version}" ]; then
+            echo "scripts/pde PDE_VERSION '${pde_version}' does not match package.json version ${version}" >&2
             exit 1
           fi
 
@@ -88,14 +103,27 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      # `pde` is the container wrapper users download from the release (README, Install).
       - name: Pack tarball and compute checksums
         run: |
+          set -euo pipefail
           mkdir -p release-assets
           pnpm pack --pack-destination release-assets
           cp sbom.cdx.json release-assets/
+          install -m 0755 scripts/pde release-assets/pde
           cd release-assets
-          sha256sum -- *.tgz sbom.cdx.json > SHA256SUMS.txt
+          sha256sum -- *.tgz sbom.cdx.json pde > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      # Signed (Sigstore) provenance for every release file, so a download can be tied to this
+      # workflow run and tag: `gh attestation verify <file> --repo <owner>/<repo>`.
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/*.tgz
+            release-assets/sbom.cdx.json
+            release-assets/pde
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -105,6 +133,7 @@ jobs:
           files: |
             release-assets/*.tgz
             release-assets/sbom.cdx.json
+            release-assets/pde
             release-assets/SHA256SUMS.txt
 
       # Publishes the tarball packed above (the one in SHA256SUMS.txt and the GitHub release),

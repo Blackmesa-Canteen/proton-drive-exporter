@@ -166,6 +166,7 @@ jobs:
             fi
             echo "- proton-drive CLI: \`${CLI_VERSION}\`"
             echo "- Tags:"
+            # shellcheck disable=SC2016 # literal backticks for Markdown
             printf '%s\n' "$TAGS" | sed 's/^/  - `/; s/$/`/'
             if [ "$PUSH" = true ]; then
               echo

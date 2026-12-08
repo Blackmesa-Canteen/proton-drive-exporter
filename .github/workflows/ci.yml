@@ -43,6 +43,17 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # scripts/pde runs the image tagged with its own PDE_VERSION; bump both together.
+      - name: Check scripts/pde version matches package.json
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          pde_version="$(sed -nE 's/^readonly PDE_VERSION=([0-9A-Za-z.+-]+)$/\1/p' scripts/pde)"
+          if [ "${pde_version}" != "${version}" ]; then
+            echo "::error file=scripts/pde::PDE_VERSION '${pde_version}' does not match package.json version ${version}"
+            exit 1
+          fi
+
       - name: Lint
         run: pnpm lint
 

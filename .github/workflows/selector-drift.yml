@@ -86,6 +86,7 @@ jobs:
             if [ -s missing-ids.txt ]; then
               echo "### Required test ids missing upstream"
               echo
+              # shellcheck disable=SC2016 # literal backticks for Markdown
               sed 's/^/- `/; s/$/`/' missing-ids.txt
               echo
             fi
@@ -98,6 +99,7 @@ jobs:
             fi
             echo "### Test ids found upstream"
             echo
+            # shellcheck disable=SC2016 # literal backticks for Markdown
             sed 's/^/- `/; s/$/`/' upstream-ids.txt
             echo
             echo "Update the selectors and the mock page in \`test/e2e-mock/page\`, then re-verify against the real editor."
