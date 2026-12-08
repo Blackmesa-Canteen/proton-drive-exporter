@@ -8,7 +8,6 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](tsconfig.json)
 [![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)](https://playwright.dev/)
 [![Container: ghcr.io](https://img.shields.io/badge/container-ghcr.io-2496ED?logo=podman&logoColor=white)](https://github.com/Blackmesa-Canteen/proton-drive-exporter/pkgs/container/proton-drive-exporter)
-[![npm: not yet published](https://img.shields.io/badge/npm-not%20yet%20published-lightgrey?logo=npm)](CHANGELOG.md)
 
 Export a whole Proton Drive account to your own disk: files, device backups, photos, and Proton
 Docs and Sheets as office files (docx, xlsx and others). Files come through Proton's official
