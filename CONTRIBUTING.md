@@ -77,3 +77,9 @@ All dependencies are pinned to exact versions. `pnpm-workspace.yaml` sets a mini
 age of 3 days: pnpm refuses to resolve a version published more recently, which blocks the
 window in which compromised releases usually live. Do not add exclusions; wait instead.
 Dependabot proposes updates weekly and CI audits the locked tree.
+
+## AI agents
+
+If you work with an AI coding agent, point it at `AGENTS.md` first. It holds the read-only
+rules, the map of upstream Proton source files to read when the web UI changes, and the
+verification every change must report.
