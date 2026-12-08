@@ -47,12 +47,24 @@ import {
   formatSharedSummary,
   formatTrashSummary,
   formatVerifySummary,
+  formatFetchDigestsSummary,
+  fetchDigestsEstimate,
   exportedAnything,
   queuedLine,
   unencryptedDownloadsLine,
   unencryptedFilesLine,
 } from './report/summary.js';
-import { verifyExport, verifyPassed } from './report/verify.js';
+import {
+  VERIFY_EXPLANATION,
+  verifyOfferDecision,
+  verifyOfferQuestion,
+} from './report/integrity.js';
+import {
+  planVerification,
+  verifyExport,
+  verifyPassed,
+  type VerifyReport,
+} from './report/verify.js';
 import {
   collectDocsQueue,
   createCliLister,
@@ -68,6 +80,11 @@ import {
   formatRetryNotice,
   inventoryTrash,
   pacedLister,
+  planDigestFetch,
+  fetchDigests,
+  checkScopeSizes,
+  checkSharedSizes,
+  scopeDownloadTotals,
   readSectionManifests,
   runTakeout,
   scopeComplete,
@@ -99,13 +116,18 @@ import {
   DRY_RUN_PACE_NOTE,
   PROGRESS_INTERVAL_MS,
   Throttle,
+  formatBytes,
+  formatElapsed,
+  formatDownloadProgress,
   formatPhase2Progress,
+  formatVerifyProgress,
   formatWalkProgress,
   type WalkProgress,
 } from './tui/progress.js';
 import { getSymbols } from './tui/symbols.js';
 import { withViewerFlag } from './tui/viewerFlag.js';
 import { renderWelcome } from './tui/welcome.js';
+import { DownloadMeter } from './util/diskUsage.js';
 import { writeJsonAtomic } from './util/fs.js';
 import { createLogger, type Logger } from './util/logger.js';
 import type { Sleep } from './util/sleep.js';
@@ -138,7 +160,8 @@ interface Ui {
   summary(title: string, lines: readonly string[]): void;
   /** Non-interactive only: the machine-readable result on stdout. */
   json(data: unknown): void;
-  confirm(message: string, yes?: string, no?: string): Promise<boolean>;
+  /** `initial`: the preselected answer (default yes). Non-interactive: always true. */
+  confirm(message: string, yes?: string, no?: string, initial?: boolean): Promise<boolean>;
   done(message: string): void;
   fail(message: string): void;
 }
@@ -221,11 +244,12 @@ const interactiveUi: Ui = {
   },
   summary: (title, lines) => note(lines.join('\n'), title),
   json: () => undefined,
-  async confirm(message, yes, no) {
+  async confirm(message, yes, no, initial) {
     const answer = await confirm({
       message,
       ...(yes !== undefined ? { active: yes } : {}),
       ...(no !== undefined ? { inactive: no } : {}),
+      ...(initial !== undefined ? { initialValue: initial } : {}),
     });
     return !isCancel(answer) && answer;
   },
@@ -408,6 +432,71 @@ function retriedLine(attempts: readonly Phase1Attempt[]): string[] {
   ];
 }
 
+/** Counters filled by the listing walkers (`FoundCounter`), shown in progress lines. */
+type FoundProgress = Omit<WalkProgress, 'listCalls'>;
+
+/** How often the bytes on disk are measured while the official CLI downloads. */
+const DISK_SAMPLE_MS = 2_000;
+
+/**
+ * Progress while the official CLI downloads into `roots`: every 2 s the bytes below them are
+ * summed (a cheap folder walk, given up for good above 50 000 files), shown with the throughput of
+ * the last 30 s and, when `totalBytes` is known, the share done and the time left. Until the first
+ * sample, and when the walk was given up, the CLI's own progress text is relayed (interactive),
+ * as before. Non-interactive output keeps passing the CLI's stderr through unchanged.
+ */
+function startDownloadProgress(
+  ctx: Ctx,
+  update: (message: string) => void,
+  roots: readonly string[],
+  totalBytes: number | undefined,
+  prefix: () => string,
+): { relay: (chunk: string) => void; stop: () => void } {
+  const meter = new DownloadMeter(roots, { clock: ctx.clock });
+  let stopped = false;
+  let cliLine: string | undefined;
+  const render = () => {
+    if (stopped) return;
+    const sample = meter.last;
+    if (sample !== null) {
+      update(
+        prefix() +
+          formatDownloadProgress({
+            bytes: sample.bytes,
+            ...(totalBytes !== undefined ? { totalBytes } : {}),
+            ...(sample.bytesPerSecond !== undefined
+              ? { bytesPerSecond: sample.bytesPerSecond }
+              : {}),
+          }),
+      );
+    } else if (cliLine !== undefined && ctx.ui.interactive) {
+      update(prefix() + cliLine);
+    }
+  };
+  const timer = setInterval(() => {
+    meter.sample().then(render, (error: unknown) => {
+      ctx.logger.debug({ error: String(error) }, 'download size sample failed');
+    });
+  }, DISK_SAMPLE_MS);
+  timer.unref();
+  return {
+    relay: (chunk) => {
+      if (!ctx.ui.interactive) {
+        process.stderr.write(chunk);
+        return;
+      }
+      const line = progressLine(chunk);
+      if (line === undefined) return;
+      cliLine = line;
+      if (meter.last === null) update(prefix() + line);
+    },
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
+
 async function preflightStage(ctx: Ctx) {
   const { config, ui, run } = ctx;
   let report = await ui.task('Checking the official proton-drive CLI', () =>
@@ -557,18 +646,25 @@ async function takeoutStage(
   const attempts: Phase1Attempt[] = [];
   let takeout;
   try {
-    takeout = await ui.task('Phase 1: proton-drive takeout run', (update) =>
-      runTakeout(binary, config.outDir, sections, {
-        run,
-        retry: retryOptions(ctx, attempts, update),
-        onProgress: ui.interactive
-          ? (chunk) => {
-              const line = progressLine(chunk);
-              if (line !== undefined) update(line);
-            }
-          : (chunk) => process.stderr.write(chunk),
-      }),
-    );
+    takeout = await ui.task('Phase 1: proton-drive takeout run', async (update) => {
+      // Takeout's total is unknown: bytes on disk and throughput only.
+      const meter = startDownloadProgress(
+        ctx,
+        update,
+        sections.map((section) => path.join(config.outDir, section)),
+        undefined,
+        () => '',
+      );
+      try {
+        return await runTakeout(binary, config.outDir, sections, {
+          run,
+          retry: retryOptions(ctx, attempts, update),
+          onProgress: meter.relay,
+        });
+      } finally {
+        meter.stop();
+      }
+    });
   } catch (error) {
     if (error instanceof NotLoggedInError) abortNotLoggedIn(ctx, error);
     throw error;
@@ -610,24 +706,10 @@ async function scopedStage(
 ): Promise<ExporterManifest | undefined> {
   const { config, ui, run, deps } = ctx;
   const trash = config.include.includes('trash');
-  ui.summary('Phase 1: selected folders only', [
-    `Output folder  ${config.outDir}`,
-    `Scope          ${config.paths.join(', ')}`,
-    ...(trash ? ['Then           trash (inventory only)'] : []),
-    '',
-    'Only these folders are downloaded, with the official CLI (filesystem download), into the',
-    'same places a full export would use. Nothing else in your Drive is downloaded. Re-runs skip',
-    'files that are already there.',
-    unencryptedDownloadsLine(config.outDir),
-  ]);
-  if (!(await ui.confirm('Download these folders?'))) {
-    ui.done('Cancelled: nothing was exported.');
-    return undefined;
-  }
-  await mkdir(config.outDir, { recursive: true, mode: 0o700 });
   const startedAt = ctx.now();
   const started = ctx.clock();
-  const found = { files: 0, docs: 0, sheets: 0 };
+  const found: FoundProgress = { files: 0, docs: 0, sheets: 0 };
+  // Listing first (read-only), so the panel can say how much will be downloaded.
   const enumeration = await withListingRunner(ctx, (listRun) =>
     ui.task('Phase 1: listing the selected folders (nothing downloaded yet)', async (update) => {
       let listCalls = 0;
@@ -651,26 +733,62 @@ async function scopedStage(
       }
     }),
   );
+  const totals = scopeDownloadTotals(enumeration);
+  const sizeKnown = totals.filesWithSize === totals.files;
+  ui.summary('Phase 1: selected folders only', [
+    `Output folder  ${config.outDir}`,
+    `Scope          ${config.paths.join(', ')}`,
+    `To download    ${totals.files} file${totals.files === 1 ? '' : 's'}, ` +
+      `${sizeKnown ? '' : 'at least '}${formatBytes(totals.bytes)}` +
+      `${enumeration.queue.length > 0 ? ` (and ${enumeration.queue.length} Docs/Sheets for phase 2)` : ''}`,
+    ...(trash ? ['Then           trash (inventory only)'] : []),
+    '',
+    'Only these folders are downloaded, with the official CLI (filesystem download), into the',
+    'same places a full export would use. Nothing else in your Drive is downloaded. Files that',
+    'are already there are skipped.',
+    unencryptedDownloadsLine(config.outDir),
+  ]);
+  if (!(await ui.confirm('Download these folders?'))) {
+    ui.done('Cancelled: nothing was downloaded.');
+    return undefined;
+  }
+  await mkdir(config.outDir, { recursive: true, mode: 0o700 });
   const attempts: Phase1Attempt[] = [];
-  if (downloadableTargets(enumeration).length > 0) {
+  const todo = downloadableTargets(enumeration);
+  if (todo.length > 0) {
+    const roots = todo.map((target) =>
+      path.join(config.outDir, target.section, ...(target.relativePath ?? '').split('/')),
+    );
     try {
-      await ui.task('Phase 1: proton-drive filesystem download', (update) =>
-        downloadScope(binary, config.outDir, enumeration, {
-          run,
-          retry: retryOptions(ctx, attempts, update),
-          onTarget: (index, total) => update(`Folder ${index + 1}/${total}: downloading`),
-          onStderr: ui.interactive
-            ? (chunk) => {
-                const line = progressLine(chunk);
-                if (line !== undefined) update(line);
-              }
-            : (chunk) => process.stderr.write(chunk),
-        }),
-      );
+      await ui.task('Phase 1: proton-drive filesystem download', async (update) => {
+        let prefix = '';
+        const meter = startDownloadProgress(
+          ctx,
+          update,
+          roots,
+          sizeKnown ? totals.bytes : undefined,
+          () => prefix,
+        );
+        try {
+          return await downloadScope(binary, config.outDir, enumeration, {
+            run,
+            retry: retryOptions(ctx, attempts, update),
+            onTarget: (index, total) => {
+              prefix = `Folder ${index + 1}/${total}: `;
+              update(`${prefix}downloading`);
+            },
+            onStderr: meter.relay,
+          });
+        } finally {
+          meter.stop();
+        }
+      });
     } catch (error) {
       if (error instanceof NotLoggedInError) abortNotLoggedIn(ctx, error);
       throw error;
     }
+    // Instant: one stat per downloaded file against the size declared to Proton.
+    await checkScopeSizes(config.outDir, enumeration);
   }
   const manifests = await writeScopedManifests(config.outDir, enumeration, ctx.now());
   for (const failure of manifests.failed) {
@@ -693,6 +811,7 @@ async function scopedStage(
     version: preflight.version,
     complete: scopeComplete(enumeration) && manifests.failed.length === 0,
     sections: scopedSectionCounts(enumeration),
+    ...(enumeration.sizeCheck !== undefined ? { sizeCheck: enumeration.sizeCheck } : {}),
   });
   const manifest = withPhase1Attempts(scopedManifest, attempts);
   const file = await writeExporterManifest(config.outDir, manifest);
@@ -717,7 +836,7 @@ async function sharedStage(
 ): Promise<ExporterManifest> {
   const { config, ui, run, deps } = ctx;
   const started = ctx.clock();
-  const found = { files: 0, docs: 0, sheets: 0 };
+  const found: FoundProgress = { files: 0, docs: 0, sheets: 0 };
   const enumeration = await withListingRunner(ctx, (listRun) => {
     const lister = pacedLister(createCliLister(binary, listRun), sleepOpt(deps));
     return ui.task('Shared with you: listing (nothing downloaded yet)', async (update) => {
@@ -764,6 +883,8 @@ async function sharedStage(
             : (chunk) => process.stderr.write(chunk),
         }),
       );
+      // Instant: one stat per downloaded file against the size declared to Proton.
+      await checkSharedSizes(config.outDir, enumeration);
     } else {
       ui.warn('Shared items not downloaded; run again to download them.');
     }
@@ -1025,8 +1146,16 @@ async function logoutStage(ctx: Ctx, binary: string | null): Promise<void> {
   ui.summary('Logged out', lines);
 }
 
-/** Phase 2 after phase 1, unless `--skip-docs`; then the JSON result and the closing line. */
-async function afterPhase1(ctx: Ctx, manifest: ExporterManifest): Promise<void> {
+/**
+ * Phase 2 after phase 1, unless `--skip-docs`; then the verification (`--verify-after`, or the
+ * offer), the JSON result and the closing line. `binary`: the checked CLI, null with
+ * `--only-docs` (`--fetch-digests` then runs the preflight itself).
+ */
+async function afterPhase1(
+  ctx: Ctx,
+  manifest: ExporterManifest,
+  binary: string | null = null,
+): Promise<void> {
   const { config, ui } = ctx;
   let final = manifest;
   const queued = manifest.phase2.queue.length;
@@ -1035,7 +1164,8 @@ async function afterPhase1(ctx: Ctx, manifest: ExporterManifest): Promise<void> 
   } else if (queued > 0) {
     final = await docsStage(ctx, manifest);
   }
-  ui.json(final);
+  const verified = await verifyAfterRun(ctx, final, binary);
+  ui.json(verified !== undefined ? { ...final, verify: verified } : final);
   if (exportedAnything(final)) ui.info(unencryptedFilesLine(config.outDir));
   if (final.phase2.report === null) {
     ui.done(queued > 0 ? queuedLine(queued) : 'Export finished: no Docs or Sheets to export.');
@@ -1074,34 +1204,129 @@ async function onlyDocsStage(ctx: Ctx): Promise<void> {
   await afterPhase1(ctx, source.manifest);
 }
 
-/** `--verify`: checks the export on disk. No CLI, no browser, no network. */
+/** The output folder does not exist (or is not a folder): explain and stop. */
+function abortNoExport(ctx: Ctx, error: unknown): never {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    const message = `No export found at ${ctx.config.outDir}; pass the right --out.`;
+    ctx.ui.fail(message);
+    throw new RunAbortedError(message);
+  }
+  throw error;
+}
+
+/**
+ * `--fetch-digests`: asks the official CLI (read-only `filesystem info`, one file at a time,
+ * 200 ms apart, through its shell) for the declared digest of every takeout file on disk that has
+ * none, and caches it in the section manifests. `binary` null: the preflight runs first.
+ */
+async function fetchDigestsStage(ctx: Ctx, binary: string | null): Promise<void> {
+  const { config, ui, deps } = ctx;
+  const plan = await planDigestFetch(config.outDir);
+  if (plan.candidates.length === 0) {
+    ui.info(
+      '--fetch-digests: no takeout file on disk is missing a recorded digest; nothing to fetch.',
+    );
+    return;
+  }
+  const cli = binary ?? (await preflightStage(ctx)).binary;
+  const total = plan.candidates.length;
+  ui.info(
+    `Fetching the declared digests of ${total} takeout files from Proton: one read-only ` +
+      `filesystem info per file, one at a time, about ${fetchDigestsEstimate(total)}.`,
+  );
+  const started = ctx.clock();
+  const result = await withListingRunner(ctx, (listRun) =>
+    ui.task('Fetching digests from Proton (read-only)', (update) =>
+      fetchDigests(config.outDir, plan, {
+        resolveNode: createCliNodeResolver(cli, listRun),
+        now: ctx.now,
+        ...sleepOpt(deps),
+        onProgress: (done) => {
+          const elapsed = ctx.clock() - started;
+          const left = done > 0 && done < total ? (elapsed / done) * (total - done) : undefined;
+          update(
+            `Digests: ${done}/${total} files looked up, ${formatElapsed(elapsed)} elapsed` +
+              (left !== undefined && done >= 2 ? `, about ${formatElapsed(left)} left` : ''),
+          );
+        },
+      }),
+    ),
+  );
+  ui.summary('Digests from Proton', formatFetchDigestsSummary(result, getSymbols()));
+  if (result.stopped !== null) process.exitCode = 1;
+}
+
+/**
+ * Hashes and checks the export on disk (`verifyExport`), after `--fetch-digests` when given, and
+ * prints what each check proves. Sets exit code 1 on problems. Returns the report.
+ */
+async function runVerification(ctx: Ctx, binary: string | null): Promise<VerifyReport> {
+  const { config, ui } = ctx;
+  if (config.fetchDigests) await fetchDigestsStage(ctx, binary);
+  let report;
+  try {
+    const plan = await planVerification(config.outDir);
+    report = await ui.task('Verifying the export on disk (no network)', (update) =>
+      verifyExport(config.outDir, {
+        now: ctx.now,
+        onProgress: (progress) =>
+          update(formatVerifyProgress(progress.files, progress.bytesHashed, plan.bytes)),
+      }),
+    );
+  } catch (error) {
+    abortNoExport(ctx, error);
+  }
+  ui.summary('Verify', formatVerifySummary(report, getSymbols(), config.verbose));
+  if (!verifyPassed(report)) process.exitCode = 1;
+  return report;
+}
+
+/** `--verify`: checks the export on disk. No browser; no CLI unless `--fetch-digests`. */
 async function verifyStage(ctx: Ctx): Promise<void> {
   const { config, ui } = ctx;
   if (config.paths.length > 0) {
     ui.warn('--verify checks the whole output folder; --path is ignored.');
   }
-  let report;
-  try {
-    report = await ui.task('Verifying the export on disk (no network)', () =>
-      verifyExport(config.outDir, { now: ctx.now }),
-    );
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      const message = `No export found at ${config.outDir}; pass the right --out.`;
-      ui.fail(message);
-      throw new RunAbortedError(message);
-    }
-    throw error;
-  }
-  ui.summary('Verify', formatVerifySummary(report, getSymbols(), config.verbose));
+  const report = await runVerification(ctx, null);
   ui.json(report);
-  if (verifyPassed(report)) {
-    ui.done('Verify finished: no problems found.');
-  } else {
-    process.exitCode = 1;
-    ui.done('Verify finished with problems.');
+  ui.done(
+    verifyPassed(report) ? 'Verify finished: no problems found.' : 'Verify finished with problems.',
+  );
+}
+
+/**
+ * End of an export run: `--verify-after` verifies without asking; an interactive run that wrote
+ * files explains what a verification proves and offers it (default No). Non-interactive runs
+ * never ask. Returns the report when a verification ran.
+ */
+async function verifyAfterRun(
+  ctx: Ctx,
+  manifest: Readonly<ExporterManifest>,
+  binary: string | null,
+): Promise<VerifyReport | undefined> {
+  const { config, ui } = ctx;
+  const decision = verifyOfferDecision({
+    interactive: ui.interactive,
+    verifyAfter: config.verifyAfter,
+    exportedSomething: exportedAnything(manifest),
+  });
+  if (decision === 'skip') return undefined;
+  if (decision === 'ask') {
+    const plan = await planVerification(config.outDir).catch(() => ({ files: 0, bytes: 0 }));
+    if (plan.files === 0) {
+      ui.info(
+        'Nothing to hash in this export yet. To check later that every file is there: --verify ' +
+          '(with --fetch-digests for files from takeout).',
+      );
+      return undefined;
+    }
+    ui.summary('Integrity', [...VERIFY_EXPLANATION]);
+    if (!(await ui.confirm(verifyOfferQuestion(plan), undefined, undefined, false))) {
+      return undefined;
+    }
   }
+  return runVerification(ctx, binary);
 }
 
 /**
@@ -1180,7 +1405,7 @@ export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promi
             manifest = await trashStage(ctx, preflight.binary, manifest);
           }
           await writeExporterManifest(config.outDir, manifest);
-          await afterPhase1(ctx, manifest);
+          await afterPhase1(ctx, manifest, preflight.binary);
         }
       }
     }

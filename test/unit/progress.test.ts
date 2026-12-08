@@ -6,10 +6,18 @@ import { equivalentCommand, shellQuote } from '../../src/tui/command.js';
 import { Phase2Tally, documentOutcomeOf } from '../../src/tui/phase2.js';
 import {
   DRY_RUN_PACE_NOTE,
+  RateWindow,
   Throttle,
+  averageEtaMs,
+  etaMs,
+  formatBytes,
+  formatDownloadProgress,
   formatElapsed,
   formatPhase2Progress,
+  formatRate,
+  formatVerifyProgress,
   formatWalkProgress,
+  remainingWalkMs,
 } from '../../src/tui/progress.js';
 
 describe('progress lines', () => {
@@ -33,20 +41,88 @@ describe('progress lines', () => {
   });
 
   it('dry run: folders listed, Docs/Sheets found, elapsed; never names', () => {
-    expect(formatWalkProgress({ listCalls: 1, files: 3, docs: 1, sheets: 0 }, 6_000)).toBe(
+    expect(formatWalkProgress({ listCalls: 1, files: 0, docs: 1, sheets: 0 }, 6_000)).toBe(
       'Listing your Drive: 1 folder listed, 1 Docs/Sheets found, 6 s elapsed',
     );
     expect(formatWalkProgress({ listCalls: 12, files: 3, docs: 2, sheets: 3 }, 72_000)).toBe(
-      'Listing your Drive: 12 folders listed, 5 Docs/Sheets found, 1 min 12 s elapsed',
+      'Listing your Drive: 12 folders listed, 3 files, 5 Docs/Sheets found, 1 min 12 s elapsed',
     );
     expect(DRY_RUN_PACE_NOTE).toMatch(/one folder per proton-drive call.*about 1 s/);
     expect(DRY_RUN_PACE_NOTE).toContain('--max-depth');
   });
 
-  it('phase 2: i/N with exported, skipped and failed counters', () => {
+  it('phase 2: i/N with exported, skipped and failed counters, ETA after two documents', () => {
+    expect(
+      formatPhase2Progress({ done: 1, total: 10, exported: 1, skipped: 0, failed: 0 }, 20_000),
+    ).toBe('Phase 2: 1/10 documents (1 exported, 0 skipped, 0 failed), 20 s elapsed');
+    // 245 s / 3 documents × 7 left = 571.7 s.
     expect(
       formatPhase2Progress({ done: 3, total: 10, exported: 2, skipped: 0, failed: 1 }, 245_000),
-    ).toBe('Phase 2: 3/10 documents (2 exported, 0 skipped, 1 failed), 4 min 05 s elapsed');
+    ).toBe(
+      'Phase 2: 3/10 documents (2 exported, 0 skipped, 1 failed), 4 min 05 s elapsed, ' +
+        'about 9 min 31 s left',
+    );
+    expect(averageEtaMs(2, 4, 10_000)).toBe(10_000);
+    expect(averageEtaMs(1, 4, 10_000)).toBeUndefined();
+    expect(averageEtaMs(4, 4, 10_000)).toBeUndefined();
+  });
+
+  it('humanises bytes and rates', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(1023)).toBe('1023 B');
+    expect(formatBytes(1536)).toBe('1.5 KiB');
+    expect(formatBytes(5 * 1024 ** 3)).toBe('5.0 GiB');
+    expect(formatRate(12.4 * 1024 ** 2)).toBe('12.4 MiB/s');
+  });
+
+  it('listing: pending folders, files and bytes, and a lower-bound estimate', () => {
+    const line = formatWalkProgress(
+      { listCalls: 10, files: 230, docs: 2, sheets: 1, bytes: 1288490189, pendingFolders: 5 },
+      40_000,
+    );
+    // 40 s / 10 folders × 5 pending = 20 s, at least (subfolders not known yet).
+    expect(line).toBe(
+      'Listing your Drive: 10 folders listed, at least 5 more to list, 230 files (1.2 GiB), ' +
+        '3 Docs/Sheets found, 40 s elapsed, at least 20 s left',
+    );
+    expect(remainingWalkMs(1, 5, 4_000)).toBeUndefined();
+    expect(remainingWalkMs(4, 0, 4_000)).toBeUndefined();
+    expect(remainingWalkMs(4, undefined, 4_000)).toBeUndefined();
+    expect(remainingWalkMs(4, 2, 4_000)).toBe(2_000);
+  });
+
+  it('download: share done, rate over a 30 s window, ETA; bytes and rate when the total is unknown', () => {
+    const rates = new RateWindow(30_000);
+    rates.add(0, 0);
+    expect(rates.bytesPerSecond()).toBeUndefined();
+    rates.add(10_000, 10 * 1024 ** 2);
+    expect(rates.bytesPerSecond()).toBe(1024 ** 2);
+    rates.add(40_000, 70 * 1024 ** 2);
+    // The window keeps the sample at 10 s (the last one at or before 40 s - 30 s).
+    expect(rates.bytesPerSecond()).toBe(2 * 1024 ** 2);
+    rates.add(70_000, 70 * 1024 ** 2);
+    expect(rates.bytesPerSecond()).toBe(0);
+    expect(etaMs(100, 0)).toBeUndefined();
+    expect(etaMs(0, 10)).toBeUndefined();
+    expect(etaMs(1024 ** 2, 1024 ** 2)).toBe(1_000);
+    expect(
+      formatDownloadProgress({
+        bytes: 1.2 * 1024 ** 3,
+        totalBytes: 3.4 * 1024 ** 3,
+        bytesPerSecond: 12 * 1024 ** 2,
+      }),
+    ).toBe('1.2 GiB of 3.4 GiB on disk (35 %), 12.0 MiB/s, about 3 min 07 s left');
+    expect(formatDownloadProgress({ bytes: 2048, bytesPerSecond: 1024 })).toBe(
+      '2.0 KiB on disk so far, 1.0 KiB/s',
+    );
+    expect(formatDownloadProgress({ bytes: 5, totalBytes: 4 })).toBe('5 B of 4 B on disk (100 %)');
+  });
+
+  it('verify: files checked and bytes hashed, with the share when the total is known', () => {
+    expect(formatVerifyProgress(1, 0)).toBe('Verifying: 1 file checked, 0 B hashed');
+    expect(formatVerifyProgress(12, 512, 2048)).toBe(
+      'Verifying: 12 files checked, 512 B of 2.0 KiB hashed (25 %)',
+    );
   });
 
   it('tallies one outcome per document', () => {
@@ -107,6 +183,12 @@ describe('equivalentCommand', () => {
         "--limit 2 --uid 'v~l1' --uid 'v~l2' --cli-path /opt/pd/proton-drive " +
         '--allow-unverified-cli --no-screenshots --logout-after --verbose --non-interactive',
     );
+  });
+
+  it('repeats --verify-after and --fetch-digests', () => {
+    expect(
+      equivalentCommand(resolveConfig({ out: '/x', verifyAfter: true, fetchDigests: true })),
+    ).toBe('proton-drive-exporter --out /x --verify-after --fetch-digests --non-interactive');
   });
 
   it('spells out the resilience flags when they differ from the defaults', () => {

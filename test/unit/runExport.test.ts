@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -658,8 +659,8 @@ describe('runExport (non-interactive, fake CLI)', () => {
     const lines = text.split('\n').filter((line) => line.startsWith('Listing your Drive:'));
     // A frozen clock: the first line, then only the final one (at most every 5 s).
     expect(lines).toEqual([
-      'Listing your Drive: 1 folder listed, 1 Docs/Sheets found, 0 s elapsed',
-      'Listing your Drive: 3 folders listed, 1 Docs/Sheets found, 0 s elapsed',
+      'Listing your Drive: 1 folder listed, 1 file (1.1 MiB), 1 Docs/Sheets found, 0 s elapsed',
+      'Listing your Drive: 3 folders listed, 2 files (1.1 MiB), 1 Docs/Sheets found, 0 s elapsed',
     ]);
     const written = JSON.parse(await readFile(path.join(tmp, 'out', 'dry-run.json'), 'utf8')) as {
       maxDepth: number;
@@ -952,12 +953,37 @@ describe('runExport (non-interactive, fake CLI)', () => {
         'Photos of whiteboard.png',
       ]);
       expect(extended.scope).toEqual(['/my-files/Notes', '/my-files/Photos of whiteboard.png']);
+      // The stub wrote 1 byte where the listing declared 1203344: the size check right after
+      // the download reports it as a phase 1 error (no hashing during the run).
+      expect(extended).toMatchObject({
+        errors: [
+          {
+            path: 'Photos of whiteboard.png',
+            check: 'size',
+            error: 'size check: 1 bytes on disk, the uploader declared 1203344',
+          },
+        ],
+      });
+      expect(stderr.join('')).toContain(
+        'Size check: 1 of 1 downloaded files differ in size from what the uploader declared',
+      );
+      expect((await readManifest()).phase1).toMatchObject({
+        status: 'completed-with-errors',
+        sizeCheck: { checked: 1, mismatch: 1, missing: 0 },
+      });
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
 
-      // --verify sees both, without a takeout run manifest.
+      // --verify sees both, without a takeout run manifest, and compares the declared size.
       stdout.length = 0;
       await runExport(config({ verify: true }), { run: fakeCli() });
       const verified = JSON.parse(stdout.join('')) as { phase1: { ok: number; missing: number } };
-      expect(verified.phase1).toMatchObject({ ok: 2, missing: 0 });
+      expect(verified.phase1).toMatchObject({
+        ok: 1,
+        mismatch: 1,
+        missing: 0,
+        digest: { ok: 0, mismatch: 1, missing: 0 },
+      });
     });
 
     it('phase 2 gets only the Docs/Sheets inside the path; a missing path exits 1', async () => {
@@ -1047,5 +1073,115 @@ describe('runExport (non-interactive, fake CLI)', () => {
     await runExport(config({ verify: true, out: path.join(tmp, 'nothing-here') }), { run });
     expect(stderr.join('')).toContain('No export found at');
     expect(process.exitCode).toBe(1);
+  });
+
+  it('--verify-after: verifies at the end without asking; the report joins the JSON', async () => {
+    const run = fakeCli(
+      {},
+      {
+        download: async (argv) => {
+          // The declared size of "Photos of whiteboard.png" in the fixture tree.
+          await writeFile(
+            path.join(argv[7] as string, 'Photos of whiteboard.png'),
+            Buffer.alloc(1203344),
+          );
+          return { code: 0, stdout: '' };
+        },
+      },
+    );
+    await runExport(
+      config({ path: ['/my-files/Photos of whiteboard.png'], skipDocs: true, verifyAfter: true }),
+      { run, sleep: () => Promise.resolve() },
+    );
+    const result = JSON.parse(stdout.join('')) as {
+      phase1: { sizeCheck: unknown };
+      verify: { phase1: { digest: unknown } };
+    };
+    expect(result.phase1.sizeCheck).toEqual({ checked: 1, mismatch: 0, missing: 0 });
+    // Right size, but the fixture's declared SHA-1 is not that of 1203344 zero bytes.
+    expect(result.verify.phase1.digest).toEqual({ ok: 0, mismatch: 1, missing: 0 });
+    const text = stderr.join('');
+    expect(text).toContain('Size check: 1 downloaded files have the size the uploader declared');
+    expect(text).toContain('Verifying the export on disk (no network)...');
+    expect(text).toContain('compared by SHA-1 with the digest the uploading app declared');
+    expect(text).not.toContain('Verify the export now?');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('non-interactive runs never offer a verification', async () => {
+    await runExport(config({ skipDocs: true }), { run: fakeCli(), sleep: () => Promise.resolve() });
+    expect(stderr.join('')).not.toContain('Verify the export now?');
+    expect(stderr.join('')).not.toContain('Verifying the export');
+  });
+
+  it('--verify --fetch-digests: preflight, one info per takeout file, cached, then hashed', async () => {
+    const out = path.join(tmp, 'out');
+    const uid = 'TakeoutVol000000000001~TakeoutLnk000000000001';
+    await mkdir(path.join(out, 'my-files'), { recursive: true });
+    await writeFile(
+      path.join(out, 'manifest.json'),
+      JSON.stringify({
+        version: 1,
+        startedAt: '2026-12-08T09:00:00.000Z',
+        finishedAt: '2026-12-08T09:10:00.000Z',
+        cliVersion: '0.9.0',
+        included: ['my-files'],
+        sections: { 'my-files': { path: './my-files' } },
+      }),
+    );
+    await writeFile(
+      path.join(out, 'my-files', 'manifest.json'),
+      JSON.stringify({
+        items: [{ originalName: 'a.txt', path: 'a.txt', uid }],
+        skippedItems: [],
+        errors: [],
+      }),
+    );
+    await writeFile(path.join(out, 'my-files', 'a.txt'), 'alpha');
+    const tree = JSON.parse(
+      readFileSync(path.join(FIXTURES, 'dry-run', 'tree.json'), 'utf8'),
+    ) as Record<string, Record<string, unknown>[]>;
+    const template = tree['/my-files']?.find((node) => node.type === 'file') ?? {};
+    const run = fakeCli(
+      {},
+      {
+        info: (target) =>
+          target === `/my-files/${uid}`
+            ? {
+                ...template,
+                uid,
+                activeRevision: {
+                  uid: `${uid}~TakeoutRev000000000001`,
+                  claimedSize: 5,
+                  claimedDigests: {
+                    sha1: createHash('sha1').update('alpha').digest('hex'),
+                    sha1Verified: false,
+                  },
+                },
+              }
+            : undefined,
+      },
+    );
+    await runExport(config({ verify: true, fetchDigests: true }), {
+      run,
+      sleep: () => Promise.resolve(),
+    });
+    expect(run.calls).toEqual(['version', 'filesystem list /', `filesystem info /my-files/${uid}`]);
+    const result = JSON.parse(stdout.join('')) as {
+      phase1: { digest: unknown; digestsFetchable: number };
+    };
+    expect(result.phase1).toMatchObject({
+      digest: { ok: 1, mismatch: 0, missing: 0 },
+      digestsFetchable: 0,
+    });
+    expect(stderr.join('')).toContain('Digests fetched from Proton: 1 of 1 takeout files');
+    expect(process.exitCode).toBeUndefined();
+
+    // Cached: a second --fetch-digests asks nothing and runs no CLI at all.
+    stdout.length = 0;
+    const again = fakeCli();
+    await runExport(config({ verify: true, fetchDigests: true }), { run: again });
+    expect(again.calls).toEqual([]);
+    expect(stderr.join('')).toContain('nothing to fetch');
   });
 });
