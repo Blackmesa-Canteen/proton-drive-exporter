@@ -16,6 +16,8 @@ the real Proton web editor, with the clicks you would make.
 
 Not affiliated with Proton AG.
 
+![A dry run of ./pde on a test folder: preflight checks of the official CLI, then a listing of 47 files, 1 Doc and 1 Sheet; nothing is downloaded](docs/images/dry-run.gif)
+
 ## Guarantees
 
 - **Read-only toward your account.** Only allowlisted read-only CLI subcommands can run, and in

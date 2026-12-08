@@ -133,6 +133,8 @@ process (the CLI's shell mode): about 5 s to start, then about 1 s per folder, s
 about 10 minutes. If the shell mode fails, the tool says so once and starts the CLI per folder
 (about 5 s each).
 
+![The end of a dry run of a test folder: preflight, the listing totals, and the same run as a non-interactive command](images/dry-run.png)
+
 ## Phase 1: files, device backups, photos
 
 - **Full export** (no `--path`): after "Start the takeout?", `proton-drive takeout run` for the
