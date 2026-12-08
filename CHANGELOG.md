@@ -98,6 +98,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Real (redacted) output of `filesystem info`/`filesystem list` for a test folder, including file
   nodes and a converted Doc and Sheet, in `test/fixtures/real/`.
 
+- Listing through one official CLI process: the dry run, the `--path` enumeration, the
+  shared-with-me enumeration, the trash inventory and the `filesystem info` kind checks after
+  takeout now send their `filesystem list`/`info` calls, still one at a time with the 0.2 s pause,
+  to the CLI's own shell mode (the binary started without arguments) instead of starting
+  `proton-drive` per call (`src/protonCli/session.ts`). Every line is checked with the allowlist
+  and quoted for the shell's parser; only `filesystem list|info` may use it, one command in
+  flight. The shell is closed before any download starts. If it does not start or misbehaves, the
+  tool falls back to one process per call by itself and warns once. Measured on a 16-folder test
+  folder: 97 s before, 17 s after.
+- `--phase1-retries <n>` (default 3): a failed `takeout run` or `--path` download (non-zero exit
+  or spawn error) is run again after 30 s, 2 min and 5 min, with a notice saying why; both resume.
+  A not-logged-in message stops at once with the login instruction. Every run is recorded in
+  `exporter-manifest.json` as `phase1.attempts` (format version unchanged).
+- Phase 2 survives a browser crash: when the browser or its context closes mid-run, the session
+  is closed, relaunched with the same profile and the current document continues (one attempt).
+  After two relaunches in a row without a working attempt, phase 2 stops with a clear reason.
+  `phase2.report.browserRelaunches` counts the relaunches.
+- `--editor-timeout <seconds>` and `--download-timeout <seconds>` (default 120, floor 30,
+  maximum 3600) for very large documents.
+- `docs/usage.md`: "Large accounts and unstable networks" (what resumes how, retries, timeouts,
+  expected times).
+
 ### Changed
 
 - The container's phase 2 panel no longer says "The browser runs inside the container" twice:
@@ -133,6 +155,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Phase 2 wording: the confirm prompt is "Export N Docs/Sheets through the web editor?"; the
   panel says where the browser runs and when a tab opens, and carries the viewer address (the
   separate "Browser window" row is gone).
+
+- Phase 2 file names: the last segment of the target path follows the official CLI's local-name
+  rules (a backslash is now `_`, no longer a folder separator), loses leading and trailing spaces
+  and dots, gets `_` before Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9), does not
+  repeat an extension it already ends with, is cut on a grapheme boundary so that the file and
+  its `.manifest.json` (with a `-999` collision suffix) fit in 255 bytes of UTF-8, and is never
+  empty ("Untitled"). A name that differs only in letter case from an existing file counts as a
+  collision. Documents whose name changes this way are exported again once on the next run under
+  the new name (the old export stays).
+- The dry-run pace note gives the new timing (about 1 s per folder after a 5 s start).
 
 ### Fixed
 

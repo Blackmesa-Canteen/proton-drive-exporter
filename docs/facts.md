@@ -214,7 +214,8 @@ Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=shee
       spinner (up to `syncTimeoutMs` 20 s, then the export goes on anyway), then 0.3 s settle.
       The source facts are in section 1; unverified in a real run: that the status test ids are
       rendered as read (and in which states `changes-info-limited` shows), and whether 120 s
-      readiness and 120 s download timeouts suit large documents. First real run: document 1
+      readiness and 120 s download timeouts suit large documents (both are configurable since
+      2026-12-08: `--editor-timeout`, `--download-timeout`). First real run: document 1
       exported as a 27 KB docx with the earlier 60 s / 1.5 s settle readiness.
 - [ ] Target names: the file is placed at `<section>/<skipped item path>.<ext>`; the editor's
       own download name (`<title>.<ext>`) is ignored. Unknown whether the skipped item `path`
@@ -231,6 +232,11 @@ Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=shee
       "Target page, context or browser has been closed". Cause unknown (window closed by hand,
       the app closing or replacing the tab, or a crash). Watch for this in the first headed run.
       Unit tests now point Playwright at a missing browser folder so this cannot recur.
+      Since 2026-12-08 phase 2 treats this wording (and "browser has disconnected", "Target
+      closed", "Page crashed", or a context `close` event it did not cause) as a browser crash:
+      it relaunches once with the same profile and continues the document; after two relaunches
+      in a row without a working attempt it stops. Tested with the mock only (the test closes the
+      context); never seen with a real crash.
 
 ### Verified on 2026-12-08 against proton-drive 0.9.0 (linux-x64, checksum pinned), SDK js@0.22.2
 
@@ -322,5 +328,57 @@ Still unverified after M3 (need a real account with such data, or a real downloa
       Trashed nodes are still unverified.
 - [ ] Takeout per-file manifest and section manifest contents in a real takeout (source-read
       only); `--verify` treats an unknown per-file manifest shape as existence-only.
-- [ ] Wall time per CLI call: measured ~4-8 s per invocation by the owner (Bun start-up plus
-      session); the dry run note says "about 5 s".
+- [x] Wall time per CLI call: measured ~4-8 s per invocation by the owner (Bun start-up plus
+      session). VERIFIED 2026-12-08: 17 per-process calls on `/my-files/pde-test` took 96.5 s
+      (5.7 s each); through the shell mode (below) the same 17 calls took 17.4 s.
+
+### Verified on 2026-12-08: the official CLI's shell mode (0.9.0)
+
+Read from github.com/ProtonDriveApps/sdk at tag `cli/v0.9.0` (the pinned binary's version) on
+2026-12-08, then confirmed with the real binary using only read-only commands on
+`/my-files/pde-test`:
+
+- `cli/src/cli/index.ts` `run` / `shouldStartRepl`: with no first argument (`argv[2]` missing or
+  empty) the CLI starts an interactive shell instead of running one command.
+- `cli/src/cli/repl.ts` `startRepl`: `init()` (session, keys, caches) runs once; then a loop
+  prompts `proton-drive> `, reads one line, ignores empty lines, leaves on `exit`, `quit` or end
+  of input (`ExitError`, process exit code 2, `cli/src/proton-drive.ts`), splits the line with
+  `splitQuotedLine` and runs it with `runCommand` against the same session.
+- `cli/src/cli/readline.ts` `question`: a new `node:readline/promises` interface on
+  `process.stdin`/`process.stdout` for each prompt, closed after the answer. No TTY is required.
+  The prompt is written to stdout before each line is read.
+- `cli/src/cli/run.ts` `runCommand` and `registryCore.ts` `getCommandArguments`: options are
+  parsed per line (`parseArgs`, strict), so `--json` works per command. Recoverable errors
+  (`ProtonDriveError`, `CommandError` such as `Node not found: <name>`, `AuthRequiredError`
+  "You need to login first", `AccountApiError`, an unclosed quote) are printed on stderr with
+  `console.error` and the shell continues; there is no per-command exit code. Any other error ends
+  the process (exit 1).
+- `cli/src/cli/splitQuotedLine.ts`: POSIX-like splitting on spaces and tabs; double quotes allow
+  only the escapes `\"` and `\\`; single-quoted text is literal; no variable, glob or command
+  expansion. `cli/src/cli/formatters.ts` `printIterable`/`printObject`: JSON ends with a newline
+  (`]\n` or `console.log`), so the next prompt starts a line.
+- Real binary, stdin a pipe (no pty needed): piping two `filesystem list /my-files/pde-test
+  --json` lines and `exit` in one `printf` ran ONLY the first command (one JSON array, two
+  prompts, then exit code 2): lines that arrive in one chunk are lost when the per-prompt readline
+  interface closes. Writing one line, then waiting for the next prompt, works: 5.26 s to the first
+  prompt, then `filesystem list` 1.0-1.1 s, `filesystem info` 0.5 s; a double-quoted path that
+  does not exist gave empty stdout, stderr `Node not found: <name>` (quotes removed by the
+  parser), and the shell went on; closing stdin ended the process with code 2. The 16-folder walk
+  of `/my-files/pde-test` through the shell gave the same counts as per-process calls (16 folders,
+  47 files, 1 Doc, 1 Sheet, no listing errors). Quoting of spaces, quotes, backslashes, CJK and
+  emoji is proven against a port of `splitQuotedLine` in `test/unit/session.test.ts`, not with
+  such names on the real account.
+- How the tool uses it (`src/protonCli/session.ts`): only `filesystem list|info`, one line at a
+  time after `assertAllowed`, response complete when stdout ends with `\nproton-drive> `, failed
+  when stderr is non-empty and stdout is not complete JSON; per-command timeout 120 s, start
+  timeout 60 s; any timeout, exit or start failure falls back to one process per call for the rest
+  of the run. Measured on `/my-files/pde-test` (1 info + 16 list calls): 96.5 s per process,
+  17.4 s through the shell; the whole tool dry run including preflight took 27 s.
+- The not-logged-in message of the 0.9.0 CLI is `You need to login first` (`AuthRequiredError`,
+  `cli/src/cli/errors.ts`), printed on stderr; `NOT_LOGGED_IN_PATTERNS` in
+  `src/preflight/probes.ts` match it. Phase 1 retries use it to stop instead of retrying
+  (source-read; no logged-out run was made).
+- Still unknown: whether a long-idle shell keeps its session (the tool closes it after each
+  listing stage, before any download); whether the shell's stderr can carry harmless warnings on
+  success (handled: complete JSON on stdout counts as success); behaviour of very large listings
+  (one folder with thousands of children) in the shell, tested only with a fake shell process.

@@ -39,11 +39,14 @@ proton-drive-exporter --out ~/Exports/proton --dry-run
   folders, bytes, Docs and Sheets (`--verbose` adds the paths of the Docs and Sheets). It also
   writes `<out>/dry-run.json` when the output folder can be created. Photos, revisions and the
   trash are not counted.
-- **Slow on purpose and by necessity:** every folder costs one call of the official CLI, and each
-  call takes about 5 seconds, mostly the CLI's own start-up. A Drive with 500 folders takes about
-  40 minutes. The progress line shows folders listed, Docs and Sheets found and the elapsed time.
-  `--max-depth <n>` stops descending below depth `n` (the section or device root is depth 0) and
-  reports how many folders it did not list.
+- **One folder at a time, on purpose:** every folder costs one `filesystem list` call of the
+  official CLI, strictly one after another with a 0.2 s pause. The tool keeps one CLI process open
+  for these calls (the CLI's own shell mode), so after a start of about 5 s each folder takes
+  about 1 s: a Drive with 500 folders takes about 10 minutes. If the shell mode does not work,
+  the tool says so once and starts the CLI per folder instead (about 5 s per folder, 40 minutes
+  for 500 folders). The progress line shows folders listed, Docs and Sheets found and the elapsed
+  time. `--max-depth <n>` stops descending below depth `n` (the section or device root is depth 0)
+  and reports how many folders it did not list.
 
 ## Phase 1: files, device backups, photos
 
@@ -56,6 +59,8 @@ proton-drive-exporter --out ~/Exports/proton --dry-run
   most every 5 seconds (counts only, never names). The exit code is 1 when preflight fails,
   takeout reported errors, a `--path` was not found or not fully downloaded, a shared item could
   not be downloaded, a trash listing failed, or a Doc or Sheet failed to export.
+- A `takeout run` that fails (non-zero exit or a crash, usually the network) is run again
+  automatically; see [Large accounts and unstable networks](#large-accounts-and-unstable-networks).
 - An interactive run ends by printing the equivalent `--non-interactive` command line.
 
 ## Only some folders (`--path`)
@@ -210,6 +215,64 @@ Takeout's own manifests record no size or checksum, so phase 1 files are checked
 only (the official CLI verifies content while downloading). Prints ok / mismatch / missing counts
 (`--verbose` lists the affected files) and exits 1 on any problem, including an empty folder.
 
+## Large accounts and unstable networks
+
+An export of a large Drive can take many hours. Everything is built so that a run can stop at any
+point and the next run picks up where it ended.
+
+**What resumes, and how**
+
+- Files (phase 1): the official CLI skips files that are already in the output folder, both in
+  `takeout run` and in `filesystem download -f skip -d merge` (`--path`, shared items). Running
+  the same command again only fetches what is missing.
+- Docs and Sheets (phase 2): each export has a `<file>.manifest.json` sidecar with its SHA-256. A
+  later run skips a document whose sidecar exists and whose file still matches, without opening
+  the browser; a changed or missing file is exported again.
+- Checkpoints: `exporter-manifest.json` is written after phase 1 and rewritten after every
+  document in phase 2 (`phase2.status` `in-progress`), so after a crash or Ctrl-C it lists what
+  is finished. `--only-docs` continues phase 2 from it without running phase 1 again.
+
+**Automatic retries in phase 1 (`--phase1-retries <n>`, default 3)**
+
+When `takeout run` or a `filesystem download` of a `--path` exits with an error or cannot be
+started, the tool says why and runs the same command again after 30 s, then 2 minutes, then 5
+minutes (5 minutes for any further retry), up to `n` times. Network problems and timeouts are the
+usual cause, and each re-run resumes. If the CLI's output says it is not logged in, the tool stops
+at once and tells you to run `proton-drive auth login`; it does not retry. Every run of these
+commands is recorded with its exit code and times in `exporter-manifest.json`
+(`phase1.attempts`). `--phase1-retries 0` turns retries off. A command that keeps failing for a
+reason that does not go away (for example one file the CLI cannot download) costs about 7.5
+minutes of waiting with the default before the run goes on and reports the errors.
+
+**Phase 2: browser crashes and slow documents**
+
+- If the browser closes or crashes during a document ("Target page, context or browser has been
+  closed", "browser has disconnected"), the tool restarts it with the same profile (no new login)
+  and continues with the same document; that counts as one of its 3 attempts. After two restarts
+  in a row without a working attempt in between, phase 2 stops with a clear reason
+  (`phase2.report.aborted`); run again with `--only-docs` later. `phase2.report.browserRelaunches`
+  counts the restarts.
+- `--editor-timeout <seconds>` (default 120, minimum 30, maximum 3600) is how long a document may
+  take to open and decrypt in the editor; `--download-timeout <seconds>` (same limits) is how long
+  the editor may take to produce the file after the format was chosen. Raise both for very large
+  documents (long Docs with many images, big Sheets), for example `--editor-timeout 600
+--download-timeout 600`; a timeout counts as a failed attempt and is retried as usual.
+- File names are adjusted for any file system: the official CLI's rules (`/`, `\`, `<>:"|?*` and
+  control characters become `_`), no leading or trailing spaces or dots, a `_` before Windows
+  device names (CON, NUL, COM1 ...), no doubled extension (`Report.docx` stays `Report.docx`), and
+  names cut between characters so that the file and its `.manifest.json` fit in 255 bytes; a name
+  that differs only in letter case from an existing file counts as taken (`-1`).
+
+**How long it takes (estimates)**
+
+- Listing (dry run, `--path`, shared items, kind checks): about 5 s to start the CLI, then about
+  1 s per folder (measured: 17 calls on a 16-folder test folder in 17 s, against 97 s with one
+  CLI start per call).
+- Phase 1 downloads: limited by your connection and Proton; the CLI reports its own progress.
+- Phase 2: each document is opened in the editor and downloaded, plus the `--pace` pause (2-5 s by
+  default). Not measured systematically; plan for roughly 10 to 30 s per document, more for very
+  large ones. 1000 Docs and Sheets are therefore an evening to a night.
+
 ## Data at rest
 
 - Exported files are plaintext. Export to an encrypted destination (LUKS, an encrypted home
@@ -245,6 +308,9 @@ official CLI and web app identify themselves as usual.
 | `--limit <n>`                                  | phase 2: only the first `n` queued documents                                                                  |
 | `--uid <uid>`                                  | phase 2: only this document, repeatable                                                                       |
 | `--skip-docs`                                  | phase 1 only, no browser                                                                                      |
+| `--phase1-retries <n>`                         | re-run a failed takeout or folder download up to `n` times, after 30 s, 2 min, 5 min (default 3, 0 = off)     |
+| `--editor-timeout <seconds>`                   | phase 2: time a document may take to open in the editor (default 120, minimum 30)                             |
+| `--download-timeout <seconds>`                 | phase 2: time the editor may take to produce the download (default 120, minimum 30)                           |
 | `--verify`                                     | check an existing export on disk, no network                                                                  |
 | `--non-interactive`                            | never prompt; JSON result on stdout                                                                           |
 | `--cli-path <path>`                            | path to the official `proton-drive` binary                                                                    |
