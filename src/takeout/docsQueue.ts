@@ -1,5 +1,6 @@
 import type { RunProtonCli } from '../preflight/probes.js';
 import {
+  NodeEntitySchema,
   isDocsSkippedItem,
   isProtonDoc,
   isProtonSheet,
@@ -21,6 +22,7 @@ export interface QueuedDocument {
   sectionPath: string;
   /** Path inside the section, including the document's own name (`/`-separated). */
   relativePath: string;
+  /** Decrypted name; empty when the CLI could not decrypt it. */
   originalName: string;
   kind: DocKind;
 }
@@ -37,8 +39,9 @@ export function kindFromMediaType(mediaType: string | undefined): DocKind {
 /**
  * Normalises a skipped item's `path` to a `/`-separated path relative to the section.
  *
- * UNVERIFIED (HANDOFF.md section 3): upstream writes `path` relative to the section folder; a
- * leading `./` or `/` is stripped and Windows separators are converted, in case it is not.
+ * Upstream (transferManifest.ts at cli/v0.9.0) documents `path` as relative to the section root
+ * with POSIX separators; not yet seen in a real takeout manifest. A leading `./` or `/` is
+ * stripped and Windows separators are converted, in case it differs.
  */
 export function normaliseRelativePath(itemPath: string): string {
   return itemPath
@@ -85,30 +88,14 @@ export interface KindTarget {
 /** Decides whether a queued item is a Doc or a Sheet. Injectable so tests can stub it. */
 export type KindResolver = (target: KindTarget) => Promise<DocKind>;
 
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 /**
- * Reads `uid` and `mediaType` from `filesystem info --json` output. UNVERIFIED shape: the node
- * fields are looked for at the top level and under `node`; an array's first element is used.
+ * Reads `uid` and `mediaType` from `filesystem info --json` output: one node object at the top
+ * level (verified for folders with 0.9.0, see test/fixtures/real/). Throws on output that is not
+ * such a node.
  */
-export function parseInfoOutput(stdout: string): { uid?: string; mediaType?: string } {
-  const parsed: unknown = JSON.parse(stdout.trim());
-  const top = recordOf(Array.isArray(parsed) ? parsed[0] : parsed) ?? {};
-  const node = recordOf(top.node) ?? {};
-  const pick = (key: string): string | undefined => {
-    const value = top[key] ?? node[key];
-    return typeof value === 'string' ? value : undefined;
-  };
-  const uid = pick('uid');
-  const mediaType = pick('mediaType');
-  return {
-    ...(uid !== undefined ? { uid } : {}),
-    ...(mediaType !== undefined ? { mediaType } : {}),
-  };
+export function parseInfoOutput(stdout: string): { uid: string; mediaType?: string } {
+  const node = NodeEntitySchema.parse(JSON.parse(stdout.trim()));
+  return { uid: node.uid, ...(node.mediaType !== undefined ? { mediaType: node.mediaType } : {}) };
 }
 
 /**
@@ -127,7 +114,7 @@ export function createInfoKindResolver(
       });
       if (result.code !== 0) return 'unknown';
       const info = parseInfoOutput(result.stdout);
-      if (info.uid !== undefined && info.uid !== target.uid) return 'unknown';
+      if (info.uid !== target.uid) return 'unknown';
       return kindFromMediaType(info.mediaType);
     } catch {
       return 'unknown';
@@ -173,7 +160,8 @@ export async function collectDocsQueue(
         continue;
       }
       const relativePath = normaliseRelativePath(item.path);
-      const remotePath = remotePathFor(section, relativePath, item.originalName);
+      const originalName = item.originalName ?? '';
+      const remotePath = remotePathFor(section, relativePath, originalName);
       let kind: DocKind = 'unknown';
       if (resolveKind !== undefined && remotePath !== null) {
         if (calls > 0) await pause(delayMs);
@@ -189,7 +177,7 @@ export async function collectDocsQueue(
         ...ids,
         sectionPath: section,
         relativePath,
-        originalName: item.originalName,
+        originalName,
         kind,
       });
     }

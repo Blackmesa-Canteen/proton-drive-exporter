@@ -187,20 +187,39 @@ describe('createInfoKindResolver', () => {
     return Object.assign(run, { argv });
   }
   const target = { uid: 'v~l', section: 'my-files', remotePath: '/my-files/Budget 2026' };
+  /** The real `filesystem info --json` shape (redacted fixture), as a file node. */
+  const REAL_INFO = JSON.parse(
+    readFileSync(
+      new URL('../fixtures/real/filesystem-info-my-files.json', import.meta.url),
+      'utf8',
+    ),
+  ) as Record<string, unknown>;
+  const info = (fields: Record<string, unknown>) =>
+    JSON.stringify({ ...REAL_INFO, type: 'file', folder: undefined, ...fields }, null, 2);
 
-  it('runs filesystem info and maps mediaType', async () => {
-    const run = stubInfo(0, '{"uid":"v~l","mediaType":"application/vnd.proton.sheet"}');
+  it('runs filesystem info and maps mediaType (real-shape output)', async () => {
+    const run = stubInfo(0, info({ uid: 'v~l', mediaType: 'application/vnd.proton.sheet' }));
     await expect(createInfoKindResolver('/bin/pd', run)(target)).resolves.toBe('sheet');
     expect(run.argv).toEqual([['filesystem', 'info', '/my-files/Budget 2026']]);
-    const nested = stubInfo(0, '{"node":{"uid":"v~l","mediaType":"application/vnd.proton.doc"}}');
-    await expect(createInfoKindResolver('/bin/pd', nested)(target)).resolves.toBe('doc');
+    const doc = stubInfo(0, info({ uid: 'v~l', mediaType: 'application/vnd.proton.doc' }));
+    await expect(createInfoKindResolver('/bin/pd', doc)(target)).resolves.toBe('doc');
   });
 
   it.each([
     ['a failed call', 1, ''],
     ['non-JSON output', 0, 'oops'],
-    ['another node at that path', 0, '{"uid":"v~other","mediaType":"application/vnd.proton.doc"}'],
-    ['a regular file', 0, '{"uid":"v~l","mediaType":"text/plain"}'],
+    [
+      'another node at that path',
+      0,
+      info({ uid: 'v~other', mediaType: 'application/vnd.proton.doc' }),
+    ],
+    ['a regular file', 0, info({ uid: 'v~l', mediaType: 'text/plain' })],
+    ['a folder (no mediaType)', 0, info({ uid: 'v~l', type: 'folder' })],
+    [
+      'output that is not the verified node shape',
+      0,
+      '{"node":{"uid":"v~l","mediaType":"application/vnd.proton.doc"}}',
+    ],
   ])('gives unknown for %s', async (_label, code, stdout) => {
     await expect(createInfoKindResolver('/bin/pd', stubInfo(code, stdout))(target)).resolves.toBe(
       'unknown',
