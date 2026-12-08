@@ -128,6 +128,18 @@ Proton Terms (https://proton.me/legal/terms, modified 2026-11-05)
   document recorded and `aborted: interrupted by the user`.
 - The viewer tab was not needed (the remember-me session held); no dialog blocked the editor.
 
+### Verified on 2026-12-08: file-name handling of the official CLI (`filesystem download`, scoped run on 21 deliberately awkward names)
+
+- Kept byte-for-byte: leading and trailing spaces, a trailing dot, a name of only dots (`...`),
+  Windows device names (`CON.txt`, `nul`), names differing only by case (both files), a
+  240-byte CJK name, a 250-byte name ending in emoji, a right-to-left override character, a
+  zero-width space, and NFC vs NFD accents (both kept, not normalised).
+- Replaced by `_`: `:`, `*`, `?`, `"`, `<`, `>`, `|`, `\`, tab and newline (matches
+  `sanitizePathSegmentForLocalFilesystem` mirrored in src/protonCli/paths.ts `cliLocalSegment`).
+- Proton Drive's web upload accepted all 21 names.
+- Whole scoped run of 47 files + 2 documents (both resumed): 60 s, of which enumeration 20 s
+  through the CLI shell session (was 69 s per process).
+
 ## Unknowns to verify before relying on them
 
 Verify each against the real CLI (`proton-drive <cmd> --help`, `--json` runs) or in the
