@@ -24,6 +24,8 @@ let tmp: string;
 let binary: string;
 let stdout: string[];
 let stderr: string[];
+let sigintBefore: NodeJS.SignalsListener[];
+let exitBefore: NodeJS.ExitListener[];
 
 beforeEach(async () => {
   tmp = await mkdtemp(path.join(os.tmpdir(), 'pde-run-'));
@@ -41,6 +43,8 @@ beforeEach(async () => {
     return true;
   });
   process.exitCode = undefined;
+  sigintBefore = process.listeners('SIGINT');
+  exitBefore = process.listeners('exit');
 });
 
 afterEach(async () => {
@@ -247,6 +251,12 @@ describe('runExport (non-interactive, fake CLI)', () => {
     expect(manifest.phase2.queue).toHaveLength(3);
     expect(JSON.parse(stdout.join(''))).toEqual(manifest);
     expect(stderr.join('')).toContain('Phase 2 summary:');
+    expect(stderr.join('')).toContain(
+      `Downloads are written unencrypted to ${path.join(tmp, 'out')}.`,
+    );
+    expect(stderr.join('')).toContain(
+      `Files are unencrypted at ${path.join(tmp, 'out')}; keep them on an encrypted disk.`,
+    );
     // Phase 1 had an error, so the run still exits 1.
     expect(process.exitCode).toBe(1);
   });
@@ -303,6 +313,134 @@ describe('runExport (non-interactive, fake CLI)', () => {
     expect((await readManifest()).phase2.status).toBe('aborted');
     expect(stderr.join('')).toContain('3 Docs/Sheets were not attempted');
     expect(process.exitCode).toBe(1);
+  });
+
+  describe('phase 2 manifest checkpoints', () => {
+    const exportedEntry = (n: number) => ({
+      uid: `fakeVolume0001==~fakeLink000${n}==`,
+      kind: 'doc' as const,
+      format: 'docx' as const,
+      file: `my-files/doc${n}.docx`,
+      bytes: 10,
+      sha256: 'a'.repeat(64),
+    });
+
+    async function earlierRun(): Promise<void> {
+      await runExport(config({ skipDocs: true }), {
+        run: fakeCli(),
+        sleep: () => Promise.resolve(),
+        runDocsExport: stubDocs(),
+      });
+      stdout.length = 0;
+      process.exitCode = undefined;
+    }
+
+    it('writes in-progress before phase 2 starts and after every document', async () => {
+      await earlierRun();
+      const seen: ExporterManifest['phase2'][] = [];
+      const docs = stubDocs(async (deps) => {
+        seen.push((await readManifest()).phase2);
+        const partial = report({ finishedAt: '', exported: [exportedEntry(3)], notAttempted: 2 });
+        await deps.onCheckpoint?.(partial);
+        seen.push((await readManifest()).phase2);
+        partial.exported.push(exportedEntry(4));
+        partial.notAttempted = 1;
+        await deps.onCheckpoint?.(partial);
+        seen.push((await readManifest()).phase2);
+        return report({ exported: [exportedEntry(3), exportedEntry(4)] });
+      });
+      await runExport(config({ onlyDocs: true }), { run: fakeCli(), runDocsExport: docs });
+
+      expect(seen.map((p) => p.status)).toEqual(['in-progress', 'in-progress', 'in-progress']);
+      expect(seen[0]?.report).toMatchObject({
+        total: 3,
+        finishedAt: '',
+        exported: [],
+        skipped: [],
+        failed: [],
+        aborted: null,
+        notAttempted: 3,
+      });
+      expect(seen[1]?.report?.exported).toEqual([exportedEntry(3)]);
+      expect(seen[2]?.report?.exported).toEqual([exportedEntry(3), exportedEntry(4)]);
+      expect(seen[2]?.report?.notAttempted).toBe(1);
+      const final = await readManifest();
+      expect(final.phase2.status).toBe('completed');
+      expect(final.phase2.report?.exported).toHaveLength(2);
+      expect(process.listeners('SIGINT')).toEqual(sigintBefore);
+    });
+
+    it('an aborted report keeps the documents exported before the stop', async () => {
+      await earlierRun();
+      const docs = stubDocs(
+        report({ exported: [exportedEntry(3)], aborted: { reason: 'stop' }, notAttempted: 2 }),
+      );
+      await runExport(config({ onlyDocs: true }), { run: fakeCli(), runDocsExport: docs });
+      const manifest = await readManifest();
+      expect(manifest.phase2.status).toBe('aborted');
+      expect(manifest.phase2.report?.exported).toEqual([exportedEntry(3)]);
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('Ctrl-C (SIGINT): writes aborted with the finished documents, one line, exit 130', async () => {
+      await earlierRun();
+      let exitCode: number | undefined;
+      let atExit: ExporterManifest | undefined;
+      const exited = new Promise<void>((resolve) => {
+        vi.spyOn(process, 'exit').mockImplementation((code) => {
+          exitCode = Number(code);
+          atExit = JSON.parse(
+            readFileSync(path.join(tmp, 'out', 'exporter-manifest.json'), 'utf8'),
+          ) as ExporterManifest;
+          resolve();
+          return undefined as never;
+        });
+      });
+      const docs = stubDocs(async (deps) => {
+        await deps.onCheckpoint?.(
+          report({ finishedAt: '', exported: [exportedEntry(3)], notAttempted: 2 }),
+        );
+        const handler = process.listeners('SIGINT').find((l) => !sigintBefore.includes(l));
+        expect(handler).toBeDefined();
+        (handler as () => void)();
+        await exited;
+        // Anything after the interrupt (here a later checkpoint) is not written.
+        await deps.onCheckpoint?.(report({ exported: [exportedEntry(3), exportedEntry(4)] }));
+        return report({ exported: [exportedEntry(3), exportedEntry(4)] });
+      });
+      await runExport(config({ onlyDocs: true }), { run: fakeCli(), runDocsExport: docs });
+
+      expect(exitCode).toBe(130);
+      expect(atExit?.phase2.status).toBe('aborted');
+      expect(atExit?.phase2.report?.aborted).toEqual({ reason: 'interrupted by the user' });
+      expect(atExit?.phase2.report?.exported).toEqual([exportedEntry(3)]);
+      expect(atExit?.phase2.report?.notAttempted).toBe(2);
+      expect(atExit?.phase2.report?.finishedAt).not.toBe('');
+      expect(await readManifest()).toEqual(atExit);
+      expect(stderr.join('').match(/Interrupted: phase 2 stopped/g)).toHaveLength(1);
+      expect(process.listeners('SIGINT')).toEqual(sigintBefore);
+    });
+
+    it('process.exit during phase 2 (clack reads Ctrl-C as a key): aborted, exit code 130', async () => {
+      await earlierRun();
+      let atExit: ExporterManifest | undefined;
+      const docs = stubDocs(async (deps) => {
+        await deps.onCheckpoint?.(
+          report({ finishedAt: '', exported: [exportedEntry(3)], notAttempted: 2 }),
+        );
+        const handler = process.listeners('exit').find((l) => !exitBefore.includes(l));
+        expect(handler).toBeDefined();
+        (handler as (code: number) => void)(0);
+        atExit = await readManifest();
+        return report();
+      });
+      await runExport(config({ onlyDocs: true }), { run: fakeCli(), runDocsExport: docs });
+      expect(atExit?.phase2.status).toBe('aborted');
+      expect(atExit?.phase2.report?.aborted).toEqual({ reason: 'interrupted by the user' });
+      expect(atExit?.phase2.report?.exported).toEqual([exportedEntry(3)]);
+      expect(process.exitCode).toBe(130);
+      expect(process.listeners('exit')).toEqual(exitBefore);
+    });
   });
 
   it('--only-docs without an earlier manifest: explains and exits 1', async () => {

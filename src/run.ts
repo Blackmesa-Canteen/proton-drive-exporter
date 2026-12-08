@@ -7,8 +7,11 @@ import type { ExportConfig } from './config.js';
 import {
   LoginRequiredError,
   defaultProfileDir,
+  openBrowserSession,
   removeProfileDir,
   runDocsExport as defaultRunDocsExport,
+  type BrowserSession,
+  type Phase2Report,
   type RunDocsExport,
 } from './docsExport/index.js';
 import {
@@ -32,6 +35,7 @@ import {
   writeExporterManifest,
   type ExporterManifest,
 } from './report/exporterManifest.js';
+import { startPhase2Checkpoints } from './report/phase2Checkpoints.js';
 import {
   formatDryRunSummary,
   formatPhase1Summary,
@@ -39,7 +43,10 @@ import {
   formatSharedSummary,
   formatTrashSummary,
   formatVerifySummary,
+  exportedAnything,
   queuedLine,
+  unencryptedDownloadsLine,
+  unencryptedFilesLine,
 } from './report/summary.js';
 import { verifyExport, verifyPassed } from './report/verify.js';
 import {
@@ -68,6 +75,7 @@ import {
   LOGIN_NEEDS_HEADED_MESSAGE,
   browserWindowHint,
   loginPrompt,
+  phase2BrowserNotes,
   Phase2Tally,
   formatDocumentProgress,
 } from './tui/phase2.js';
@@ -427,6 +435,7 @@ async function takeoutStage(
     '',
     'The official CLI downloads everything selected. This can take a long time; re-runs skip',
     'files that are already there.',
+    unencryptedDownloadsLine(config.outDir),
   ]);
   if (!(await ui.confirm('Start the takeout?'))) {
     ui.done('Cancelled: nothing was exported.');
@@ -601,7 +610,8 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     ...(browserWindowHint() !== undefined ? [`Browser window  ${browserWindowHint()}`] : []),
     '',
     'One document at a time. The browser only opens each document and clicks its Download menu;',
-    'it never types. If Proton asks you to log in, do it in the browser window yourself.',
+    'it never types.',
+    ...phase2BrowserNotes(config.headless),
     ...(shared
       ? ['Opening a document shared with you shows you as present to its owner, as in the web app.']
       : []),
@@ -624,13 +634,30 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     );
     progress.update(ui.interactive && current.length > 0 ? `${current} | ${counts}` : counts);
   };
+  let session: BrowserSession | undefined;
+  const checkpoints = startPhase2Checkpoints({
+    outDir: config.outDir,
+    manifest,
+    total: selected.length,
+    now: ctx.now,
+    logger,
+    onInterrupt: (message) => progress.stop(message, false),
+    closeBrowser: () => session?.close() ?? Promise.resolve(),
+  });
   const stopTicker = startTicker(render);
   const runDocs = deps.runDocsExport ?? defaultRunDocsExport;
-  let report;
+  let report: Phase2Report;
   try {
+    // Before the first document: the manifest must not keep an older run's result meanwhile.
+    await checkpoints.start();
     report = await runDocs(selected, config, {
       toolVersion: TOOL_VERSION,
       logger,
+      openSession: async (cfg, options) => {
+        session = await openBrowserSession(cfg, options);
+        return session;
+      },
+      onCheckpoint: (snapshot) => checkpoints.checkpoint(snapshot),
       ...sleepOpt(deps),
       ...(deps.now !== undefined ? { now: deps.now } : {}),
       onProgress: (index, total, result) => {
@@ -662,10 +689,21 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     });
   } catch (error) {
     stopTicker();
+    const exiting = checkpoints.stop();
+    if (exiting !== undefined) {
+      await exiting;
+      return manifest;
+    }
     progress.stop('Phase 2 stopped by an error', false);
     throw error;
   }
   stopTicker();
+  const exiting = checkpoints.stop();
+  if (exiting !== undefined) {
+    // Ctrl-C: the aborted manifest is written and the process exits with 130.
+    await exiting;
+    return manifest;
+  }
   current = '';
   render();
   const status = phase2StatusOf(report);
@@ -750,6 +788,7 @@ async function afterPhase1(ctx: Ctx, manifest: ExporterManifest): Promise<void> 
     final = await docsStage(ctx, manifest);
   }
   ui.json(final);
+  if (exportedAnything(final)) ui.info(unencryptedFilesLine(config.outDir));
   if (final.phase2.report === null) {
     ui.done(queued > 0 ? queuedLine(queued) : 'Export finished: no Docs or Sheets to export.');
   } else {

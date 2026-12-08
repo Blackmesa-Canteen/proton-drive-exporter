@@ -271,3 +271,22 @@ export function formatVerifySummary(
   );
   return lines;
 }
+
+/** Takeout panel: where the plaintext downloads go. Pure. */
+export function unencryptedDownloadsLine(outDir: string): string {
+  return `Downloads are written unencrypted to ${outDir}.`;
+}
+
+/** Closing line of a run that wrote exported files. Pure. */
+export function unencryptedFilesLine(outDir: string): string {
+  return `Files are unencrypted at ${outDir}; keep them on an encrypted disk.`;
+}
+
+/** True when the run wrote files: takeout items, shared-with-me downloads or phase 2 exports. */
+export function exportedAnything(manifest: Readonly<ExporterManifest>): boolean {
+  return (
+    (manifest.phase1?.totals.items ?? 0) > 0 ||
+    (manifest.sharedWithMe?.downloaded ?? 0) > 0 ||
+    (manifest.phase2.report?.exported.length ?? 0) > 0
+  );
+}

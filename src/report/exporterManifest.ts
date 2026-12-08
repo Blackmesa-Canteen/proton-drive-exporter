@@ -12,7 +12,7 @@ import type { SectionManifests } from '../takeout/manifests.js';
 import type { TakeoutResult } from '../takeout/run.js';
 import type { SharedSummary } from '../takeout/sharedWithMe.js';
 import type { TrashSummary } from '../takeout/trash.js';
-import { writeJsonAtomic } from '../util/fs.js';
+import { writeJsonAtomic, writeJsonAtomicSync } from '../util/fs.js';
 
 export const EXPORTER_MANIFEST_FILE = 'exporter-manifest.json';
 export const DRY_RUN_FILE = 'dry-run.json';
@@ -65,7 +65,9 @@ export interface ExporterManifest {
     /**
      * `pending`: queued, phase 2 not run yet (also after `--skip-docs` or a declined prompt);
      * `completed`: every document exported or skipped for a reason; `completed-with-errors`:
-     * some failed; `aborted`: stopped early (see `report.aborted`).
+     * some failed; `aborted`: stopped early (see `report.aborted`, also Ctrl-C); `in-progress`:
+     * phase 2 is running, `report` holds the documents finished so far (rewritten after each
+     * document). A run that ended without a final write (killed) leaves `in-progress`.
      */
     status: Phase2Status;
     queued: number;
@@ -82,6 +84,7 @@ export interface ExporterManifest {
 
 export const PHASE2_STATUSES = [
   'pending',
+  'in-progress',
   'completed',
   'completed-with-errors',
   'aborted',
@@ -292,6 +295,13 @@ export async function writeExporterManifest(
 ): Promise<string> {
   const file = path.join(outDir, EXPORTER_MANIFEST_FILE);
   await writeJsonAtomic(file, manifest);
+  return file;
+}
+
+/** `writeExporterManifest` for a SIGINT or exit handler (synchronous, still atomic). */
+export function writeExporterManifestSync(outDir: string, manifest: ExporterManifest): string {
+  const file = path.join(outDir, EXPORTER_MANIFEST_FILE);
+  writeJsonAtomicSync(file, manifest);
   return file;
 }
 

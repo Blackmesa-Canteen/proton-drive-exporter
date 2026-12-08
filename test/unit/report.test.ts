@@ -12,12 +12,15 @@ import {
   EXPORTER_MANIFEST_FILE,
   ExporterManifestReadError,
   buildExporterManifest,
+  exportedAnything,
   formatBytes,
   formatPhase1Summary,
   formatPhase2Summary,
   phase2StatusOf,
   readExporterManifest,
   readQueueSource,
+  unencryptedDownloadsLine,
+  unencryptedFilesLine,
   withMoreQueued,
   withPhase2,
   writeExporterManifest,
@@ -272,5 +275,47 @@ describe('manifests without phase 1', () => {
     tmp = await mkdtemp(path.join(os.tmpdir(), 'pde-queue-'));
     await writeFile(path.join(tmp, 'dry-run.json'), JSON.stringify({ dryRunVersion: 2 }));
     await expect(readQueueSource(tmp, 't', new Date())).rejects.toThrow(/not a dry run/);
+  });
+});
+
+describe('unencrypted notices', () => {
+  it('name the output folder', () => {
+    expect(unencryptedDownloadsLine('/data/export')).toBe(
+      'Downloads are written unencrypted to /data/export.',
+    );
+    expect(unencryptedFilesLine('/data/export')).toBe(
+      'Files are unencrypted at /data/export; keep them on an encrypted disk.',
+    );
+  });
+
+  it('exportedAnything: takeout items, shared downloads or phase 2 exports', async () => {
+    const manifest = await fixtureManifest();
+    expect(manifest.phase1?.totals.items).toBeGreaterThan(0);
+    expect(exportedAnything(manifest)).toBe(true);
+    const empty = { ...manifest, phase1: null };
+    expect(exportedAnything(empty)).toBe(false);
+    const report = {
+      startedAt: '',
+      finishedAt: '',
+      total: 1,
+      exported: [],
+      skipped: [],
+      failed: [],
+      aborted: null,
+      notAttempted: 0,
+      blockedRequests: 0,
+    };
+    expect(exportedAnything(withPhase2(empty, 'completed', report))).toBe(false);
+    const one = {
+      uid: 'u',
+      kind: 'doc' as const,
+      format: 'docx' as const,
+      file: 'a.docx',
+      bytes: 1,
+      sha256: 'a',
+    };
+    expect(exportedAnything(withPhase2(empty, 'completed', { ...report, exported: [one] }))).toBe(
+      true,
+    );
   });
 });

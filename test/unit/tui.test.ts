@@ -9,7 +9,12 @@ import {
   getSymbols,
   supportsUnicode,
 } from '../../src/tui/symbols.js';
-import { browserWindowHint, loginPrompt } from '../../src/tui/phase2.js';
+import {
+  VIEWER_SAFETY_LINES,
+  browserWindowHint,
+  loginPrompt,
+  phase2BrowserNotes,
+} from '../../src/tui/phase2.js';
 import { formatWelcome } from '../../src/tui/welcome.js';
 
 describe('isInteractive', () => {
@@ -55,6 +60,34 @@ describe('login prompt', () => {
     expect(loginPrompt(env)).toBe(
       'Log in in the browser window at http://127.0.0.1:6080/vnc.html (password: abc), then press Enter',
     );
+  });
+});
+
+describe('phase 2 browser notes', () => {
+  const hint = { PDE_BROWSER_HINT: 'http://127.0.0.1:6080/vnc.html (password: abc)' };
+
+  it('native headed run: one line about the desktop window', () => {
+    expect(phase2BrowserNotes(false, {})).toEqual([
+      'A browser window opens on this desktop with its own profile; sign in there if Proton asks.',
+    ]);
+  });
+
+  it('container: the two safety lines, then where to sign in', () => {
+    expect(VIEWER_SAFETY_LINES).toEqual([
+      'The browser runs inside the container on this machine; the viewer is reachable only from this machine, with a one-time password.',
+      "Choosing 'remember me' keeps the login in the pde-browser volume on this disk; --logout-after removes it.",
+    ]);
+    expect(phase2BrowserNotes(false, { ...hint, PDE_VIEWER_AUTO_OPEN: '1' })).toEqual([
+      ...VIEWER_SAFETY_LINES,
+      'A tab with the viewer opens automatically; sign in there if Proton asks.',
+    ]);
+    expect(phase2BrowserNotes(false, hint).at(-1)).toBe(
+      'Open the viewer (Browser window above); sign in there if Proton asks.',
+    );
+  });
+
+  it('headless: nothing about a window', () => {
+    expect(phase2BrowserNotes(true, { ...hint, PDE_VIEWER_AUTO_OPEN: '1' })).toEqual([]);
   });
 });
 

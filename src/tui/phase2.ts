@@ -29,6 +29,41 @@ export function browserWindowHint(env: NodeJS.ProcessEnv = process.env): string 
   return hint !== undefined && hint.length > 0 ? hint : undefined;
 }
 
+/** Container only (viewer hint set): where the browser and its login live. */
+export const VIEWER_SAFETY_LINES: readonly string[] = [
+  'The browser runs inside the container on this machine; the viewer is reachable only from ' +
+    'this machine, with a one-time password.',
+  "Choosing 'remember me' keeps the login in the pde-browser volume on this disk; " +
+    '--logout-after removes it.',
+];
+
+/**
+ * The `scripts/pde` wrapper opens the viewer in a browser tab on the host and says so with
+ * `PDE_VIEWER_AUTO_OPEN=1` (not set with `PDE_NO_AUTO_OPEN=1`).
+ */
+export function viewerAutoOpens(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PDE_VIEWER_AUTO_OPEN === '1';
+}
+
+/** Phase 2 panel lines about the browser window and signing in; none when headless. Pure. */
+export function phase2BrowserNotes(
+  headless: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (headless) return [];
+  if (browserWindowHint(env) === undefined) {
+    return [
+      'A browser window opens on this desktop with its own profile; sign in there if Proton asks.',
+    ];
+  }
+  return [
+    ...VIEWER_SAFETY_LINES,
+    viewerAutoOpens(env)
+      ? 'A tab with the viewer opens automatically; sign in there if Proton asks.'
+      : 'Open the viewer (Browser window above); sign in there if Proton asks.',
+  ];
+}
+
 /** Shown before phase 2 asks the user to log in (interactive, headed only). */
 export function loginPrompt(env: NodeJS.ProcessEnv = process.env): string {
   const hint = browserWindowHint(env);
