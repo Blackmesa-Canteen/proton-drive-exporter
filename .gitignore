@@ -32,3 +32,6 @@ _errors/
 .vscode/
 .idea/
 .DS_Store
+
+# Default output folder of the tool (user data, never commit)
+proton-drive-export/
