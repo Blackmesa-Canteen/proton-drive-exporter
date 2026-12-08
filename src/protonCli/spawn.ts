@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
 import { assertAllowed } from './allowlist.js';
 
@@ -79,6 +79,30 @@ export async function runProtonCli(
     child.once('close', (code, signal) => {
       resolve({ code, signal, stdout: stdoutChunks.join('') });
     });
+  });
+}
+
+/**
+ * Starts the official CLI's interactive shell: the binary with NO arguments (official CLI 0.9.0,
+ * cli/src/cli/index.ts `shouldStartRepl`), stdin/stdout/stderr as pipes, no OS shell. Only
+ * `ProtonCliSession` (src/protonCli/session.ts) uses it; it checks every line it writes with
+ * `assertAllowed`. Refuses `PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file` like `runProtonCli`.
+ */
+export function spawnProtonCliShell(
+  binary: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ChildProcessWithoutNullStreams {
+  if (typeof binary !== 'string' || binary.length === 0) {
+    throw new TypeError('spawnProtonCliShell: binary path must be a non-empty string');
+  }
+  if (env.PROTON_DRIVE_CREDENTIALS_STORE === 'unsafe_file') {
+    throw new UnsafeCredentialsStoreError();
+  }
+  return spawn(binary, [], {
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    env,
   });
 }
 
