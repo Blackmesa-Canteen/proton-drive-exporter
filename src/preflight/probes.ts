@@ -84,7 +84,7 @@ function pickString(record: Record<string, unknown>, keys: readonly string[]): s
 /**
  * Extracts CLI and SDK versions from `version --json` output.
  *
- * UNVERIFIED shape (HANDOFF.md section 3): only "prints CLI and SDK version" is known. Accepted:
+ * UNVERIFIED shape (docs/facts.md (unknowns)): only "prints CLI and SDK version" is known. Accepted:
  * an object with `cliVersion`/`version`/`cli` and `sdkVersion`/`sdk` (strings, or objects with a
  * `version` string); otherwise the first two semver-looking strings in the text are taken as CLI
  * and SDK version, in that order.
@@ -123,14 +123,14 @@ export async function probeVersion(
 }
 
 /**
- * Heuristic for "the CLI has no session" (UNVERIFIED against a real run, HANDOFF.md section 3).
+ * Heuristic for "the CLI has no session" (UNVERIFIED against a real run, docs/facts.md (unknowns)).
  *
  * The official CLI exits non-zero for every failure, so the exit code alone cannot tell a missing
  * login from a network error. The decision is made on the text the CLI prints (stderr, and stdout
  * in case it reports errors there): any of the phrases below means "not logged in". Network
  * failures, timeouts and anything else are reported as `CliProbeError` with the exit code and the
  * first stderr line, so a wrong guess shows up as a readable error rather than a false
- * "please log in". Update the patterns once the real message is recorded in HANDOFF.md.
+ * "please log in". Update the patterns once the real message is recorded in docs/facts.md.
  */
 export const NOT_LOGGED_IN_PATTERNS: readonly RegExp[] = [
   /\bnot\s+(?:logged|signed)\s+in\b/i,

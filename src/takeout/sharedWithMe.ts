@@ -21,7 +21,7 @@ import { kindFromMediaType, type QueuedDocument } from './docsQueue.js';
 import { nodeSize, type ListChildren, type ResolveUid } from './listing.js';
 
 /**
- * Shared-with-me (PLAN.md 3.1b, `--include shared-with-me`).
+ * Shared-with-me (docs/history/PLAN.md 3.1b, `--include shared-with-me`).
  *
  * How the official CLI 0.9.0 addresses shared items (source at tag cli/v0.9.0, paths.ts):
  * - the first segment after `/shared-with-me/` is matched against each shared root's name with
@@ -33,7 +33,7 @@ import { nodeSize, type ListChildren, type ResolveUid } from './listing.js';
  *   by UID and names never appear in those paths.
  * Consequently two roots with the same name cannot both be addressed. The one the CLI resolves
  * (checked with `filesystem info`) is exported; the others are reported as "manual download
- * needed" with their UIDs, never guessed (HANDOFF.md decision 5). A shared Doc or Sheet needs no
+ * needed" with their UIDs, never guessed (docs/facts.md decision 5). A shared Doc or Sheet needs no
  * CLI path (phase 2 opens it by UID), so it is always queued.
  */
 

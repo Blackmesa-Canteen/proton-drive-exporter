@@ -27,7 +27,7 @@ export interface QueuedDocument {
   kind: DocKind;
 }
 
-/** Pause between consecutive CLI calls made while building the queue (PLAN.md: human pace). */
+/** Pause between consecutive CLI calls made while building the queue (docs/history/PLAN.md: human pace). */
 export const CLI_CALL_DELAY_MS = 200;
 
 export function kindFromMediaType(mediaType: string | undefined): DocKind {

@@ -9,7 +9,7 @@ export interface LoggerOptions {
 /**
  * Structured logger, written to stderr so stdout stays free for machine-readable output.
  *
- * Logging policy (PLAN.md section 4): at `info` and above, never log volume or link IDs, node
+ * Logging policy (docs/history/PLAN.md section 4): at `info` and above, never log volume or link IDs, node
  * UIDs, document names or local paths of content. Such details may be logged at `debug` only,
  * which is enabled by `--verbose`. Nothing is redacted automatically yet, so this rule is
  * enforced by review.

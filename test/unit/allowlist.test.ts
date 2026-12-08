@@ -7,7 +7,7 @@ import {
 } from '../../src/protonCli/allowlist.js';
 
 describe('ALLOWED_COMMAND_PREFIXES', () => {
-  it('is exactly the read-only set from HANDOFF.md', () => {
+  it('is exactly the read-only set from docs/facts.md', () => {
     expect(ALLOWED_COMMAND_PREFIXES).toEqual([
       ['version'],
       ['filesystem', 'list'],

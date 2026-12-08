@@ -2,7 +2,7 @@ name: CLI version check
 
 # Weekly check of https://proton.me/download/drive/cli/index.html for a new official
 # `proton-drive` CLI release. The page publishes the SHA-512 of every binary; this tool pins
-# those in `cli-checksums.json` and refuses to run an unpinned binary (see PLAN.md section 4).
+# those in `cli-checksums.json` and refuses to run an unpinned binary (see docs/history/PLAN.md section 4).
 #
 # Outcomes:
 #   * version already pinned with identical hashes: nothing to do, the job passes.

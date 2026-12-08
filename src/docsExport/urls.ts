@@ -1,6 +1,6 @@
 import type { EditorKind } from './selectors.js';
 
-/** Editor entry point (SDK `getNodeUrl`, HANDOFF.md section 1). */
+/** Editor entry point (SDK `getNodeUrl`, docs/facts.md). */
 export const EDITOR_BASE_URL = 'https://docs.proton.me/doc';
 
 /** The browser may only talk to these hosts and their subdomains. */

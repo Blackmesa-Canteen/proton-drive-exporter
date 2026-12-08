@@ -5,7 +5,7 @@ import { sleep as defaultSleep, type Sleep } from '../util/sleep.js';
 export type Rng = () => number;
 
 /**
- * Error backoff (PLAN.md 3.2, HANDOFF.md decision 4): wait 30 s after the first failed attempt,
+ * Error backoff (docs/history/PLAN.md 3.2, docs/facts.md decision 4): wait 30 s after the first failed attempt,
  * 2 min after the second, and 5 min after the third (the document is then recorded as failed and
  * the run cools down before the next one).
  */

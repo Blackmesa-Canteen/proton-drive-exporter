@@ -3,11 +3,11 @@ import type { Frame, Locator, Page } from 'playwright';
 import type { DocsFormat, SheetsFormat } from '../config.js';
 
 /**
- * Every selector phase 2 uses, in one place (PLAN.md section 8: selector drift).
+ * Every selector phase 2 uses, in one place (docs/history/PLAN.md section 8: selector drift).
  *
  * Source: the Docs host UI, WebClients applications/docs/src/app/components/document/
  * DocumentLayout/DocumentHeader/DocumentTitleDropdown/DocumentTitleDropdown.tsx, read on
- * 2026-12-08 (HANDOFF.md section 1). For a Doc the header renders `document-name-dropdown` with
+ * 2026-12-08 (docs/facts.md). For a Doc the header renders `document-name-dropdown` with
  * the Download submenu. For a Sheet it returns early with a plain title input
  * (`sheet-name-input`): no dropdown, no download test ids. A Sheet is downloaded through the
  * Sheets editor's own File menu inside the editor iframe instead, clicked by accessible name
@@ -67,7 +67,7 @@ export const CLICKABLE_TEST_IDS: ReadonlySet<string> = new Set([
  */
 export const SHEETS_EDITOR_HOSTNAME = 'docs-editor.proton.me';
 
-/** ARIA roles of the Sheets editor menu (ASSUMPTION: see HANDOFF.md section 3). */
+/** ARIA roles of the Sheets editor menu (ASSUMPTION: see docs/facts.md (unknowns)). */
 export const SHEETS_MENUBAR_ROLE = 'menubar';
 export type MenuRole = 'menuitem' | 'button';
 /** Role of the menu entries; `button` is the fallback for the top-level "File" entry only. */
@@ -97,7 +97,7 @@ export const CLICKABLE_MENU_NAMES: ReadonlySet<string> = new Set([
 /**
  * Status indicators in the editor header. OBSERVED ONLY: never clicked, never on the click
  * allowlist. Source: WebClients applications/docs ConnectionStatus.tsx and websocket-status.tsx,
- * read on 2026-12-08 (HANDOFF.md section 1). Rendered for Sheets too.
+ * read on 2026-12-08 (docs/facts.md). Rendered for Sheets too.
  */
 export const STATUS_TEST_IDS = {
   /** Spinner while the realtime connection is being established. */

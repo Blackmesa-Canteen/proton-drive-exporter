@@ -10,7 +10,7 @@ import {
   runProtonCli,
 } from '../protonCli/spawn.js';
 
-/** Sections `takeout run --include` accepts (HANDOFF.md section 1). */
+/** Sections `takeout run --include` accepts (docs/facts.md). */
 export const TAKEOUT_SECTIONS = [
   'my-files',
   'devices',
@@ -40,7 +40,7 @@ export class TakeoutError extends Error {
 
 /**
  * `takeout run <outDir> --include <s> [--include <s>...]`, one `--include` per section
- * (repeatable flag per the upstream source; HANDOFF.md section 3 lists this as still to confirm
+ * (repeatable flag per the upstream source; docs/facts.md (unknowns) lists this as still to confirm
  * with `takeout run --help`). `--json` is appended by `runProtonCli`.
  */
 export function buildTakeoutArgv(outDir: string, sections: readonly string[]): string[] {

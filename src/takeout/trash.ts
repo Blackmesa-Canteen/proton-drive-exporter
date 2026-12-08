@@ -5,7 +5,7 @@ import { writeJsonAtomic } from '../util/fs.js';
 import type { ListChildren } from './listing.js';
 
 /**
- * Trash inventory (PLAN.md 3.1b, `--include trash`): `filesystem list /trash` and
+ * Trash inventory (docs/history/PLAN.md 3.1b, `--include trash`): `filesystem list /trash` and
  * `/photos-trash` (top level only; the CLI cannot browse trashed folders). Nothing is downloaded
  * or restored: restoring is a write, and downloading would need our own SDK session.
  */

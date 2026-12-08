@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 import { z } from 'zod';
 
-/** Download page that publishes the official SHA-512 values (HANDOFF.md section 1). */
+/** Download page that publishes the official SHA-512 values (docs/facts.md). */
 export const CLI_DOWNLOAD_PAGE = 'https://proton.me/download/drive/cli/index.html';
 
 const Sha512Hex = z

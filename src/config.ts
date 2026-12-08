@@ -16,7 +16,7 @@ export const SECTIONS = [
 ] as const;
 export type Section = (typeof SECTIONS)[number];
 
-/** Default sections (PLAN.md 3.1): revisions, shared-with-me and trash are opt-in. */
+/** Default sections (docs/history/PLAN.md 3.1): revisions, shared-with-me and trash are opt-in. */
 export const DEFAULT_SECTIONS: readonly Section[] = ['my-files', 'devices', 'photos'];
 
 /**

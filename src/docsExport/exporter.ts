@@ -651,7 +651,7 @@ function describeError(error: unknown): string {
 
 /**
  * Exports one queued Doc or Sheet in every requested format through the real editor
- * (PLAN.md 3.2). Read-only: navigation plus clicks on allowlisted test ids (Doc: the host's title
+ * (docs/history/PLAN.md 3.2). Read-only: navigation plus clicks on allowlisted test ids (Doc: the host's title
  * dropdown) or allowlisted menu names (Sheet: File > Download in the editor iframe), no keyboard.
  *
  * - Resume: a format whose sidecar exists and whose file still matches its sha256 is skipped

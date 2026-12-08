@@ -85,7 +85,7 @@ export async function recheckLogin(
 }
 
 /**
- * Preflight (PLAN.md 3.0), in order, stopping at the first blocking problem:
+ * Preflight (docs/history/PLAN.md 3.0), in order, stopping at the first blocking problem:
  * 1. locate the binary (`--cli-path`, PATH, `~/.local/bin`);
  * 2. SHA-512 against cli-checksums.json; an unknown binary is never executed unless
  *    `--allow-unverified-cli` is set;

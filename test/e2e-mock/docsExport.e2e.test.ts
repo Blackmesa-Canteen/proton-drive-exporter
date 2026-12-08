@@ -1,7 +1,7 @@
 /**
  * Phase 2 against a local mock of the Proton Docs host UI (test/e2e-mock/page/), in headless
  * Chromium. No real Proton is involved. Proves the flow, the click allowlist, the file handling
- * and the guards; it does not prove that the real app behaves like the mock (see HANDOFF.md
+ * and the guards; it does not prove that the real app behaves like the mock (see docs/facts.md
  * section 3 for the open questions).
  *
  * Host-specific rules are swapped for the mock: the editor URL points at 127.0.0.1, the origin

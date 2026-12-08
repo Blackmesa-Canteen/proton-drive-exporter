@@ -13,7 +13,7 @@ say exactly what you ran and what you did not verify.
   Login always happens in Proton's own pages, by the person.
 - **Never call Proton's HTTP API yourself.** Drive access goes through the official CLI
   binary; Docs and Sheets through the official web editor. No reverse engineering of the
-  private editor packages or document format (maintainer's decision, see INVESTIGATION.md).
+  private editor packages or document format (maintainer's decision, see docs/history/INVESTIGATION.md).
 - **Never touch real account data in tests or reports.** Unit and mock end-to-end tests run
   without Proton. If you record real CLI output as a fixture, redact names, e-mails and IDs
   (see `test/fixtures/real/README.md`). The folder `/my-files/pde-test` on the maintainer's
@@ -28,7 +28,7 @@ say exactly what you ran and what you did not verify.
 
 Everything the browser automation relies on comes from Proton's open-source web client. Do
 not guess selectors or flows from screenshots alone; read the current code, then record what
-you found in `HANDOFF.md` section 1 (verified facts) or section 3 (unknowns).
+you found in `docs/facts.md` section 1 (verified facts) or section 3 (unknowns).
 
 Upstream repositories (public, read with `gh api repos/<owner>/<repo>/contents/<path>` and
 `base64 -d`, or the raw GitHub URL):
@@ -56,7 +56,7 @@ Procedure:
 1. Reproduce with the mock first (`test/e2e-mock`), then read the upstream file(s) above.
 2. Update `src/docsExport/selectors.ts` (the single place for selectors and the click
    allowlist) and mirror the change in the mock page so the end-to-end tests prove it.
-3. Record the verified fact with the upstream file path and date in `HANDOFF.md`.
+3. Record the verified fact with the upstream file path and date in `docs/facts.md`.
 4. The weekly `selector-drift` workflow diffs the upstream test ids; keep its list in sync.
 
 ## 3. Verification you must run and report
@@ -67,8 +67,9 @@ Anything not verified against real Proton is an assumption: say so explicitly.
 
 ## 4. Where things are
 
-- `INVESTIGATION.md`: why the design is what it is. `PLAN.md`: the design. `HANDOFF.md`:
-  verified facts, open unknowns, review log per milestone.
+- `docs/facts.md`: verified facts and open unknowns (update it after every real run).
+  `docs/review-log.md`: what was reviewed and accepted. `docs/history/`: the original
+  investigation and plan, kept as design history.
 - `src/protonCli`: the only place that spawns the official CLI. `src/takeout`: phase 1
   (takeout, scoped `--path`, shared-with-me, trash inventory, dry run). `src/docsExport`:
   phase 2 (browser). `src/report`: manifests, verify. `src/tui`: terminal UI, pure

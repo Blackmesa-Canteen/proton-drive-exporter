@@ -89,7 +89,7 @@ screenshots in `<out>/_errors/` can show document content; `--no-screenshots` tu
 
 This project is written with the help of AI coding assistants (Anthropic's Claude models) under
 human direction; every change is reviewed by the maintainer, who is responsible for the code.
-Research, plan and hand-off brief are in `INVESTIGATION.md`, `PLAN.md` and `HANDOFF.md`.
+Research, plan and hand-off brief are in `docs/history/INVESTIGATION.md`, `docs/history/PLAN.md` and `docs/facts.md`.
 
 ## Security and contributing
 

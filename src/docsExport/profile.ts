@@ -34,7 +34,7 @@ function isInside(child: string, parent: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/** PLAN.md section 4: the export never goes into the browser profile, and vice versa. */
+/** docs/history/PLAN.md section 4: the export never goes into the browser profile, and vice versa. */
 export function assertSeparate(outDir: string, profileDir: string): void {
   const out = path.resolve(outDir);
   const profile = path.resolve(profileDir);

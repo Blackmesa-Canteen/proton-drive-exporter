@@ -5,7 +5,7 @@ pnpm-lock.yaml
 test-results/
 playwright-report/
 # Planning documents are hand-formatted; do not reflow them.
-HANDOFF.md
-PLAN.md
-INVESTIGATION.md
 proton-drive-export/
+docs/history/
+docs/facts.md
+docs/review-log.md

@@ -1,7 +1,7 @@
 name: Selector drift
 
 # Proton's Docs/Sheets export automation clicks a fixed set of `data-testid` values in the
-# upstream document menu (PLAN.md section 8, "Proton changes test ids or menu structure").
+# upstream document menu (docs/history/PLAN.md section 8, "Proton changes test ids or menu structure").
 # This workflow downloads the upstream component weekly, extracts every literal
 # `data-testid="..."` and compares them with the ids this tool depends on.
 #

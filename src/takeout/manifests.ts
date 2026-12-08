@@ -29,7 +29,7 @@ export class SectionManifestError extends Error {
 
 /**
  * `revisions` is a takeout option that adds file revisions to the other sections; upstream
- * writes manifests only for my-files, devices and photos (HANDOFF.md section 1).
+ * writes manifests only for my-files, devices and photos (docs/facts.md).
  */
 const SECTIONS_WITHOUT_MANIFEST: ReadonlySet<string> = new Set(['revisions']);
 

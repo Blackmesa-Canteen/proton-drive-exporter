@@ -22,7 +22,7 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * The command line that repeats this run without prompts (PLAN.md 12 step 7). Only settings that
+ * The command line that repeats this run without prompts (docs/history/PLAN.md 12 step 7). Only settings that
  * differ from the defaults are spelled out, plus `--out` and `--non-interactive`. Pure.
  */
 export function equivalentCommand(config: Readonly<ExportConfig>): string {

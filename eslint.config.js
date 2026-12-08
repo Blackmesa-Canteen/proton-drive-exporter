@@ -3,7 +3,7 @@ import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
-// Phase 2 is read-only in the browser (PLAN.md section 4): no keyboard, no typing, no form input,
+// Phase 2 is read-only in the browser (docs/history/PLAN.md section 4): no keyboard, no typing, no form input,
 // no script injection, no cookie or storage access. Clicks and hovers only through the allowlisted
 // helpers in src/docsExport/selectors.ts (clickAllowed, clickAllowedByName, hoverAllowedByName).
 const BROWSER_FORBIDDEN_CALLS =
@@ -14,11 +14,12 @@ const BROWSER_FORBIDDEN_CALLS =
 const browserRestrictions = [
   {
     selector: "MemberExpression[property.name='keyboard']",
-    message: 'Phase 2 never sends keyboard input (PLAN.md section 4).',
+    message: 'Phase 2 never sends keyboard input (docs/history/PLAN.md section 4).',
   },
   {
     selector: `CallExpression[callee.property.name=/${BROWSER_FORBIDDEN_CALLS}/]`,
-    message: 'Phase 2 only navigates and clicks allowlisted test ids (PLAN.md section 4).',
+    message:
+      'Phase 2 only navigates and clicks allowlisted test ids (docs/history/PLAN.md section 4).',
   },
 ];
 

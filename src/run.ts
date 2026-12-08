@@ -330,7 +330,7 @@ async function preflightStage(ctx: Ctx) {
     runPreflight(config, { run }),
   );
   ui.preflight(report);
-  // Interactive only: let the user log in in another terminal, then probe again (PLAN.md 12).
+  // Interactive only: let the user log in in another terminal, then probe again (docs/history/PLAN.md 12).
   while (ui.interactive && report.error instanceof NotLoggedInError) {
     const again = await ui.confirm(
       'Run "proton-drive auth login" in another terminal. Check again?',
@@ -603,7 +603,7 @@ async function scopedStage(
   return manifest;
 }
 
-/** `--include shared-with-me` (PLAN.md 3.1b): enumerate, download, manifest, queue shared docs. */
+/** `--include shared-with-me` (docs/history/PLAN.md 3.1b): enumerate, download, manifest, queue shared docs. */
 async function sharedStage(
   ctx: Ctx,
   binary: string,
@@ -706,7 +706,7 @@ export function selectQueue(
   return { selected, unknownUids };
 }
 
-/** Phase 2 (PLAN.md 3.2): the queue through the web editor; updates exporter-manifest.json. */
+/** Phase 2 (docs/history/PLAN.md 3.2): the queue through the web editor; updates exporter-manifest.json. */
 async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<ExporterManifest> {
   const { config, ui, deps, logger } = ctx;
   const queue = manifest.phase2.queue;

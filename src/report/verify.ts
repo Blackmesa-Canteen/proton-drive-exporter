@@ -13,7 +13,7 @@ import { readSectionManifests } from '../takeout/manifests.js';
 import { EXPORTER_MANIFEST_FILE } from './exporterManifest.js';
 
 /**
- * `--verify` (PLAN.md 3.3): checks an existing export on disk. No network, no CLI, no browser.
+ * `--verify` (docs/history/PLAN.md 3.3): checks an existing export on disk. No network, no CLI, no browser.
  *
  * - Phase 2: every `<file>.manifest.json` sidecar written by this tool, and every file listed as
  *   exported in exporter-manifest.json: the file must exist with the recorded size and SHA-256.

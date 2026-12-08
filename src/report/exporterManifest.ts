@@ -168,7 +168,7 @@ export function queueStats(queue: readonly QueuedDocument[]) {
   };
 }
 
-/** Pure: builds `exporter-manifest.json` (PLAN.md 3.3) from the phase 1 results. */
+/** Pure: builds `exporter-manifest.json` (docs/history/PLAN.md 3.3) from the phase 1 results. */
 export function buildExporterManifest(input: ExporterManifestInput): ExporterManifest {
   const queue = input.docsQueue.queue;
   return {

@@ -215,7 +215,7 @@ function record(
 }
 
 /**
- * Phase 2 (PLAN.md 3.2): exports the queue one document at a time in a single tab.
+ * Phase 2 (docs/history/PLAN.md 3.2): exports the queue one document at a time in a single tab.
  *
  * - The browser opens only when a document needs it (a fully resumed queue never opens it).
  * - A random pause from `config.pace` separates documents that used the browser.

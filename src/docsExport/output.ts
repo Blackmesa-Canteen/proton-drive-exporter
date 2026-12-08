@@ -19,7 +19,7 @@ export class UnsafePathError extends Error {
   override readonly name = 'UnsafePathError';
 }
 
-/** Per-file sidecar `<target>.manifest.json` (PLAN.md 3.2 step 5). */
+/** Per-file sidecar `<target>.manifest.json` (docs/history/PLAN.md 3.2 step 5). */
 export const SidecarSchema = z.object({
   exporterSidecarVersion: z.literal(1),
   uid: z.string(),

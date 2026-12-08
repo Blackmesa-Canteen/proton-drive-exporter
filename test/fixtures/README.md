@@ -6,7 +6,7 @@ Synthetic data, except `real/` (redacted real output of the official CLI, see
 `real/` (all fields the schema requires); files, Docs and Sheets nodes are still synthetic.
 
 - `takeout/manifest.json` and `takeout/<section>/manifest.json` (my-files, devices, photos)
-  follow the shapes in HANDOFF.md section 1 (read from the official CLI source). UNVERIFIED:
+  follow the shapes in docs/facts.md (read from the official CLI source). UNVERIFIED:
   - the contents of the run manifest's `sections` object (upstream: `path`, `failures`,
     `transferSummary`);
   - `items[]` upstream carry `originalName`, `path`, `uid` and no size (`size` here is invented);

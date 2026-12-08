@@ -5,7 +5,7 @@ import { z } from 'zod';
  *
  * Node fields were verified against `proton-drive` 0.9.0 on 2026-12-08 (`filesystem list --json`
  * and `filesystem info --json` of folders; redacted copies in test/fixtures/real/). Manifest
- * shapes follow the upstream source at tag `cli/v0.9.0` (HANDOFF.md section 3a). Every object
+ * shapes follow the upstream source at tag `cli/v0.9.0` (docs/facts.md (verified facts)). Every object
  * schema stays loose: unknown extra fields pass through, so a newer CLI that adds fields still
  * parses.
  */

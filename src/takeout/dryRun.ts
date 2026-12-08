@@ -122,7 +122,7 @@ interface PendingFolder {
 }
 
 /**
- * Dry run (PLAN.md 3.0 and 12): walks `/my-files`, `/devices/<device>` and (when selected)
+ * Dry run (docs/history/PLAN.md 3.0 and 12): walks `/my-files`, `/devices/<device>` and (when selected)
  * `/shared-with-me` with `filesystem list --json`, counting files, folders and bytes and queueing
  * Docs/Sheets by `mediaType`. Nothing is downloaded. One traversal per run, strictly sequential
  * (one list call in flight), with `delayMs` between calls. `maxDepth` stops descending below
