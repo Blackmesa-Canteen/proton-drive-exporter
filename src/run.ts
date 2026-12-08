@@ -130,6 +130,7 @@ import {
   DRY_RUN_PACE_NOTE,
   PROGRESS_INTERVAL_MS,
   Throttle,
+  fitSpinnerMessage,
   formatBytes,
   formatElapsed,
   formatDownloadProgress,
@@ -212,6 +213,11 @@ export function progressLine(chunk: string): string | undefined {
   return last.length > 100 ? `${last.slice(0, 97)}...` : last;
 }
 
+/** A spinner message cut to the current terminal width (see `fitSpinnerMessage`). */
+function fit(message: string): string {
+  return fitSpinnerMessage(message, process.stdout.columns);
+}
+
 const interactiveUi: Ui = {
   interactive: true,
   welcome: renderWelcome,
@@ -220,12 +226,12 @@ const interactiveUi: Ui = {
   warn: (message) => log.warn(message),
   async task(label, work) {
     const s = spinner();
-    s.start(label);
+    s.start(fit(label));
     let last = label;
     try {
       const result = await work((message) => {
         last = message;
-        s.message(message);
+        s.message(fit(message));
       });
       s.stop(last);
       return result;
@@ -238,10 +244,10 @@ const interactiveUi: Ui = {
     let s = spinner();
     let active = true;
     let last = label;
-    s.start(label);
+    s.start(fit(label));
     const update = (message: string) => {
       last = message;
-      if (active) s.message(message);
+      if (active) s.message(fit(message));
     };
     return {
       update,
@@ -254,7 +260,7 @@ const interactiveUi: Ui = {
       resume() {
         if (active) return;
         s = spinner();
-        s.start(last);
+        s.start(fit(last));
         active = true;
       },
       stop(message, ok) {

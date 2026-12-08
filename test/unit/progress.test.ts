@@ -10,6 +10,7 @@ import {
   Throttle,
   averageEtaMs,
   etaMs,
+  fitSpinnerMessage,
   formatBytes,
   formatDownloadProgress,
   formatElapsed,
@@ -49,6 +50,28 @@ describe('progress lines', () => {
     );
     expect(DRY_RUN_PACE_NOTE).toMatch(/one folder per proton-drive call.*about 1 s/);
     expect(DRY_RUN_PACE_NOTE).toContain('--max-depth');
+  });
+
+  it('spinner messages fit one row with the frame and the dots, cut at a part boundary', () => {
+    const line =
+      'Listing your Drive: 13 folders listed, at least 3 more to list, 20 files (3.1 MiB), 2 Docs/Sheets found, 23 s elapsed, at least 5 s left';
+    expect(line).toHaveLength(136);
+    expect(fitSpinnerMessage(line, 160)).toBe(line);
+    expect(fitSpinnerMessage(line, 143)).toBe(line);
+    // 140 columns: the message alone fits, frame and dots would wrap it.
+    expect(fitSpinnerMessage(line, 140)).toBe(
+      'Listing your Drive: 13 folders listed, at least 3 more to list, 20 files (3.1 MiB), 2 Docs/Sheets found, 23 s elapsed',
+    );
+    expect(fitSpinnerMessage(line, 80)).toBe(
+      'Listing your Drive: 13 folders listed, at least 3 more to list',
+    );
+    for (const columns of [10, 40, 80, 100, 140]) {
+      expect(fitSpinnerMessage(line, columns).length + 6).toBeLessThan(columns);
+    }
+    // No boundary in reach: a hard cut.
+    expect(fitSpinnerMessage('Checking the official proton-drive CLI', 20)).toBe('Checking the');
+    expect(fitSpinnerMessage(line, undefined)).toBe(line);
+    expect(fitSpinnerMessage(line, 0)).toBe(line);
   });
 
   it('phase 2: i/N with exported, skipped and failed counters, ETA after two documents', () => {

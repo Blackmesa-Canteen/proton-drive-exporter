@@ -486,3 +486,13 @@ Read from github.com/ProtonDriveApps/sdk at tag `cli/v0.9.0` (the pinned binary'
   listing stage, before any download); whether the shell's stderr can carry harmless warnings on
   success (handled: complete JSON on stdout counts as success); behaviour of very large listings
   (one folder with thousands of children) in the shell, tested only with a fake shell process.
+
+### Verified on 2026-12-08: spinner redraw of `@clack/prompts` 1.9.0
+
+- The spinner draws `<frame>  <message><0-3 dots>` but, before each redraw, counts the rows of
+  `<message>` alone (`wrapAnsi(message, columns)` in `dist/index.mjs`, `spinner`). A line that
+  wraps only because of the 3 columns of frame and 3 of dots is cleared one row short, so the
+  first row stays on screen at every frame. Seen in a dry run of `/my-files/pde-test` at 140
+  columns (walk progress up to 136 characters); `fitSpinnerMessage` keeps each message within
+  `columns - 7` and was re-checked at 100 columns with no stale rows. Columns are read once at
+  spinner start, so a resize during a spinner can still leave rows behind.
