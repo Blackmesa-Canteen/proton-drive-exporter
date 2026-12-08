@@ -156,6 +156,17 @@ if [[ "${PDE_SHELL:-0}" == 1 ]]; then opts+=(--entrypoint bash); fi
 # No arguments means a full export, as with the tool itself (the image's default is --help).
 if (($# == 0)) && [[ "${PDE_SHELL:-0}" != 1 ]]; then set -- --out /data/export; fi
 
+# The first run pulls the image, which takes a while without output from this script.
+image_missing=0
+if [[ "$engine" == podman ]]; then
+  "$engine" image exists "$IMAGE" >/dev/null 2>&1 || image_missing=1
+else
+  "$engine" image inspect "$IMAGE" >/dev/null 2>&1 || image_missing=1
+fi
+if [[ "$image_missing" == 1 ]]; then
+  printf 'pde: first run: pulling the image %s (about 1.5 GB, once)\n' "$IMAGE" >&2
+fi
+
 # Not exec: the watcher is stopped (EXIT trap) when the container ends.
 status=0
 PDE_VIEWER_PASSWORD="$viewer_password" "$engine" "${opts[@]}" "$IMAGE" "$@" || status=$?
