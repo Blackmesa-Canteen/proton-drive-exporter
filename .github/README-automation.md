@@ -86,3 +86,5 @@ Workflows cannot configure these.
   PRs. Without that entry Dependabot would not look at container base images at all (the `npm`
   and `github-actions` ecosystems do not cover them). Docker PRs are not matched by
   `dependabot-automerge.yml`, so they always need a human.
+
+| `audit.yml` | Weekly and on pull requests: `pnpm audit --audit-level=moderate` over the locked dependency tree, so vulnerabilities disclosed after pinning are caught between Dependabot updates. |
