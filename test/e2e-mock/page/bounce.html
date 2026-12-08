@@ -11,9 +11,14 @@
       without it it stays here.
     </p>
     <script>
+      // Only a same-origin /doc page may be the target: the value is rebuilt from a parsed
+      // URL whose origin and path were checked, never used as given.
       const to = new URLSearchParams(location.search).get('to');
-      if (to !== null && to.startsWith('/doc?')) {
-        setTimeout(() => location.replace(to), 1000);
+      if (to !== null) {
+        const target = new URL(to, location.origin);
+        if (target.origin === location.origin && target.pathname === '/doc') {
+          setTimeout(() => location.replace(target.href), 1000);
+        }
       }
     </script>
   </body>
