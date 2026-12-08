@@ -21,7 +21,8 @@ Decisions by the maintainer on 2026-12-08. Items are small and concrete on purpo
   skipped or failed and why, verification results, the Docs/Sheets format limitations, how to
   re-run.
 - Interactive folder picker when no `--path` is given: list the top-level folders with sizes
-  through the CLI shell session and let the user tick the ones to export; group the dry-run
+  through the CLI shell session and let the user tick any number of them (multi-select, mapped to
+  repeated `--path`); group the dry-run
   summary by top-level folder.
 
 ## Not planned
