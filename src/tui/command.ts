@@ -55,6 +55,8 @@ export function equivalentCommand(config: Readonly<ExportConfig>): string {
   if (config.dryRun) args.push('--dry-run');
   if (config.maxDepth !== undefined) args.push('--max-depth', String(config.maxDepth));
   if (config.verify) args.push('--verify');
+  if (config.verifyAfter) args.push('--verify-after');
+  if (config.fetchDigests) args.push('--fetch-digests');
   if (config.onlyDocs) args.push('--only-docs');
   if (config.skipDocs) args.push('--skip-docs');
   if (config.limit !== undefined) args.push('--limit', String(config.limit));

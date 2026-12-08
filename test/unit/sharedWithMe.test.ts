@@ -118,6 +118,7 @@ describe('enumerateSharedWithMe', () => {
         originalName: 'brief.pdf',
         owner: 'alice@example.com',
         size: 10,
+        claimedSize: 10,
       },
     ]);
     expect(result.skippedItems.every((item) => item.reason === DOCS_SKIP_REASON)).toBe(true);

@@ -94,11 +94,22 @@ export const SkippedItemSchema = z.looseObject({
 });
 export type SkippedItem = z.infer<typeof SkippedItemSchema>;
 
-/** Upstream `TransferManifestItem` (source-verified; no size is recorded). Kept tolerant. */
+/**
+ * Upstream `TransferManifestItem` (source-verified; takeout records no size and no digest). Kept
+ * tolerant. This tool adds optional fields: `claimedSize`, `claimedSha1` and `revisionUid` (what
+ * the uploading app declared for the active revision, from the listing of a `--path` or
+ * shared-with-me run, or fetched by `--verify --fetch-digests`), and `claimedDigestsFetchedAt`
+ * (when `--fetch-digests` asked the CLI). They are typed loosely here so that one odd value never
+ * makes a whole section manifest unreadable; `--verify` validates each value before use.
+ */
 export const TakeoutItemSchema = z.looseObject({
   originalName: z.string().nullable().optional(),
   path: z.string().optional(),
   uid: z.string().optional(),
+  claimedSize: z.unknown().optional(),
+  claimedSha1: z.unknown().optional(),
+  revisionUid: z.unknown().optional(),
+  claimedDigestsFetchedAt: z.unknown().optional(),
 });
 export type TakeoutItem = z.infer<typeof TakeoutItemSchema>;
 

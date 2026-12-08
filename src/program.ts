@@ -124,7 +124,14 @@ export function createProgram(onRun: RunHandler = runExport): Command {
     )
     .option(
       '--verify',
-      'check an existing export on disk: SHA-256 of Docs/Sheets, presence of files (no network)',
+      'check an existing export on disk (no network): SHA-1 of files against the digest declared ' +
+        'to Proton where recorded, SHA-256 of Docs/Sheets against their sidecars, presence of the rest',
+    )
+    .option('--verify-after', 'run the same check at the end of an export run, without asking')
+    .option(
+      '--fetch-digests',
+      'with --verify or --verify-after: first fetch the declared SHA-1 of takeout files from ' +
+        'Proton (one read-only filesystem info per file, about 0.7 s each) and cache it',
     )
     .option('--skip-docs', 'phase 1 only: do not export Docs and Sheets (no browser)')
     .option(

@@ -61,6 +61,7 @@ describe('walkDrive', () => {
       folders: 3,
       bytes: 1203344 + 120,
       filesWithSize: 2,
+      filesWithSha1: 1,
       docs: 2,
       sheets: 1,
       listCalls: 6,
@@ -138,16 +139,17 @@ describe('walkDrive', () => {
     expect(deeper.calls).toEqual(['/my-files', '/my-files/Notes']);
   });
 
-  it('reports progress after every list call: folders listed and Docs/Sheets found', async () => {
+  it('reports progress after every list call: folders listed and pending, files, bytes', async () => {
     const seen: unknown[] = [];
     await walkDrive(['my-files'], fixtureLister().list, {
       sleep: () => Promise.resolve(),
       onProgress: (progress) => seen.push({ ...progress }),
     });
+    // pendingFolders: found but not listed yet (a lower bound while the walk goes on).
     expect(seen).toEqual([
-      { listCalls: 1, files: 1, docs: 0, sheets: 1 },
-      { listCalls: 2, files: 2, docs: 1, sheets: 1 },
-      { listCalls: 3, files: 2, docs: 1, sheets: 1 },
+      { listCalls: 1, files: 1, docs: 0, sheets: 1, bytes: 1203344, pendingFolders: 1 },
+      { listCalls: 2, files: 2, docs: 1, sheets: 1, bytes: 1203464, pendingFolders: 1 },
+      { listCalls: 3, files: 2, docs: 1, sheets: 1, bytes: 1203464, pendingFolders: 0 },
     ]);
   });
 

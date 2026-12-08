@@ -86,9 +86,10 @@ export function pacedLister(list: ListChildren, options: PacedListerOptions = {}
 }
 
 /**
- * Size of a file node, if the output carries one. UNVERIFIED (no file node has been recorded from
- * the real CLI yet; the SDK NodeEntity has `activeRevision.claimedSize` / `storageSize` and
- * `totalStorageSize`): the first finite non-negative number among those, then `size`, is used.
+ * Size of a file node, if the output carries one: the first finite non-negative number among
+ * `activeRevision.claimedSize` (the plaintext size the uploading app declared), then
+ * `activeRevision.storageSize` and `totalStorageSize` (encrypted sizes, slightly larger), then
+ * `size`. For totals and estimates only; the integrity checks use `claimedContent` instead.
  */
 export function nodeSize(raw: unknown): number | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
@@ -106,4 +107,55 @@ export function nodeSize(raw: unknown): number | undefined {
     if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
   }
   return undefined;
+}
+
+/** What the uploading app declared about a file's content (`activeRevision`), as far as known. */
+export interface ClaimedContent {
+  /** `activeRevision.claimedSize`: plaintext size in bytes. */
+  claimedSize?: number;
+  /** `activeRevision.claimedDigests.sha1`: SHA-1 of the plaintext, lowercase hex. */
+  claimedSha1?: string;
+  /** `activeRevision.uid`: the revision the two values above belong to. */
+  revisionUid?: string;
+}
+
+const SHA1_HEX = /^[0-9a-f]{40}$/i;
+
+/** A SHA-1 as 40 lowercase hex characters, or undefined for anything else. Pure. */
+export function normaliseSha1(value: unknown): string | undefined {
+  return typeof value === 'string' && SHA1_HEX.test(value) ? value.toLowerCase() : undefined;
+}
+
+/** A whole number of bytes, or undefined. Pure. */
+export function byteCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * The claimed size and SHA-1 of a file node's active revision (official CLI 0.9.0, verified on
+ * 2026-12-08 with `filesystem list` and `filesystem info` on /my-files/pde-test:
+ * `activeRevision.claimedSize` and `activeRevision.claimedDigests.sha1`, next to
+ * `claimedDigests.sha1Verified`). Proton Docs/Sheets have neither. Only valid values are
+ * returned; nothing is guessed from the encrypted `storageSize`. Pure.
+ */
+export function claimedContent(raw: unknown): ClaimedContent {
+  if (typeof raw !== 'object' || raw === null) return {};
+  const revision = (raw as Record<string, unknown>).activeRevision;
+  if (typeof revision !== 'object' || revision === null) return {};
+  const record = revision as Record<string, unknown>;
+  const digests =
+    typeof record.claimedDigests === 'object' && record.claimedDigests !== null
+      ? (record.claimedDigests as Record<string, unknown>)
+      : {};
+  const claimedSize = byteCount(record.claimedSize);
+  const claimedSha1 = normaliseSha1(digests.sha1);
+  const revisionUid =
+    typeof record.uid === 'string' && record.uid.length > 0 ? record.uid : undefined;
+  return {
+    ...(claimedSize !== undefined ? { claimedSize } : {}),
+    ...(claimedSha1 !== undefined ? { claimedSha1 } : {}),
+    ...(revisionUid !== undefined && (claimedSize !== undefined || claimedSha1 !== undefined)
+      ? { revisionUid }
+      : {}),
+  };
 }

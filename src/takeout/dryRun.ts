@@ -3,7 +3,13 @@ import { NodeEntitySchema, splitNodeUid } from '../protonCli/manifest.js';
 import type { WalkProgress } from '../tui/progress.js';
 import type { Sleep } from '../util/sleep.js';
 import { kindFromMediaType, type QueuedDocument } from './docsQueue.js';
-import { nodeSize, pacedLister, type ListChildren, type ResolveUid } from './listing.js';
+import {
+  claimedContent,
+  nodeSize,
+  pacedLister,
+  type ListChildren,
+  type ResolveUid,
+} from './listing.js';
 import { enumerateSharedWithMe, type FoundCounter } from './sharedWithMe.js';
 
 /** Sections the dry run walks. Others are reported as not enumerated. */
@@ -23,6 +29,8 @@ export interface DryRunSectionSummary {
   bytes: number;
   /** Files whose size was available. `bytes` is a lower bound when this is below `files`. */
   filesWithSize: number;
+  /** Files for which Proton holds the SHA-1 the uploading app declared (`--verify` compares it). */
+  filesWithSha1: number;
   docs: number;
   sheets: number;
   /** Devices walked (devices section only). */
@@ -57,6 +65,7 @@ export interface DryRunReport {
     folders: number;
     bytes: number;
     filesWithSize: number;
+    filesWithSha1: number;
     docs: number;
     sheets: number;
     listCalls: number;
@@ -102,6 +111,7 @@ export function emptySummary(section: DryRunSection): DryRunSectionSummary {
     folders: 0,
     bytes: 0,
     filesWithSize: 0,
+    filesWithSha1: 0,
     docs: 0,
     sheets: 0,
     devices: 0,
@@ -159,6 +169,7 @@ export async function walkDrive(
         children = await listPaced(folder.remotePath);
       } catch {
         summary.listingErrors += 1;
+        found.pendingFolders = stack.length;
         report();
         continue;
       }
@@ -218,11 +229,14 @@ export async function walkDrive(
           if (size !== undefined) {
             summary.bytes += size;
             summary.filesWithSize += 1;
+            found.bytes = (found.bytes ?? 0) + size;
           }
+          if (claimedContent(raw).claimedSha1 !== undefined) summary.filesWithSha1 += 1;
         }
       }
       // Depth-first, children in listing order.
       stack.push(...subfolders.reverse());
+      found.pendingFolders = stack.length;
       report();
     }
   };
@@ -287,20 +301,13 @@ export async function walkDrive(
         summary.bytes += item.size;
         summary.filesWithSize += 1;
       }
+      if (item.claimedSha1 !== undefined) summary.filesWithSha1 += 1;
     }
     queue.push(...shared.queue);
     sections.push(summary);
   }
 
-  const totals = { files: 0, folders: 0, bytes: 0, filesWithSize: 0, docs: 0, sheets: 0 };
-  for (const summary of sections) {
-    totals.files += summary.files;
-    totals.folders += summary.folders;
-    totals.bytes += summary.bytes;
-    totals.filesWithSize += summary.filesWithSize;
-    totals.docs += summary.docs;
-    totals.sheets += summary.sheets;
-  }
+  const totals = dryRunTotals(sections);
 
   return {
     dryRunVersion: 1,
@@ -312,4 +319,29 @@ export async function walkDrive(
     totals: { ...totals, listCalls: lister.calls },
     queue,
   };
+}
+
+/** Sums of the per-section counts (without `listCalls`). Pure. */
+export function dryRunTotals(
+  sections: readonly DryRunSectionSummary[],
+): Omit<DryRunReport['totals'], 'listCalls'> {
+  const totals = {
+    files: 0,
+    folders: 0,
+    bytes: 0,
+    filesWithSize: 0,
+    filesWithSha1: 0,
+    docs: 0,
+    sheets: 0,
+  };
+  for (const summary of sections) {
+    totals.files += summary.files;
+    totals.folders += summary.folders;
+    totals.bytes += summary.bytes;
+    totals.filesWithSize += summary.filesWithSize;
+    totals.filesWithSha1 += summary.filesWithSha1;
+    totals.docs += summary.docs;
+    totals.sheets += summary.sheets;
+  }
+  return totals;
 }

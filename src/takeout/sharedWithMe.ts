@@ -18,7 +18,8 @@ import {
 import { runProtonCli } from '../protonCli/spawn.js';
 import { writeJsonAtomic } from '../util/fs.js';
 import { kindFromMediaType, type QueuedDocument } from './docsQueue.js';
-import { nodeSize, type ListChildren, type ResolveUid } from './listing.js';
+import { claimedContent, nodeSize, type ListChildren, type ResolveUid } from './listing.js';
+import { checkDownloadedSizes, emptySizeCheck, type SizeCheckCounts } from './sizeCheck.js';
 
 /**
  * Shared-with-me (docs/history/PLAN.md 3.1b, `--include shared-with-me`).
@@ -78,6 +79,12 @@ export interface SharedItem {
   originalName: string | null;
   owner: string | null;
   size?: number;
+  /** Plaintext size declared by the uploading app (`activeRevision.claimedSize`). */
+  claimedSize?: number;
+  /** SHA-1 declared by the uploading app (`activeRevision.claimedDigests.sha1`). */
+  claimedSha1?: string;
+  /** Revision these two belong to (`activeRevision.uid`). */
+  revisionUid?: string;
 }
 
 export interface SharedSkippedItem extends SharedItem {
@@ -88,6 +95,8 @@ export interface SharedError {
   path?: string;
   uid?: string;
   error: string;
+  /** `size`: the size check after the download found this (see sizeCheck.ts). */
+  check?: 'size';
 }
 
 export interface SharedCounts {
@@ -115,6 +124,8 @@ export interface SharedEnumeration {
   counts: SharedCounts;
   /** Remote path per addressable root uid. Kept in memory only (holds names). */
   remotePaths: Map<string, string>;
+  /** Size check after the download (`checkSharedSizes`); absent before. */
+  sizeCheck?: SizeCheckCounts;
 }
 
 /** Running totals for progress lines; incremented while walking. */
@@ -122,6 +133,13 @@ export interface FoundCounter {
   files: number;
   docs: number;
   sheets: number;
+  /** Sum of the file sizes found so far (`nodeSize`), for progress lines. */
+  bytes?: number;
+  /**
+   * Folders found but not listed yet in the walk that is running (a lower bound of what is left:
+   * their subfolders are not known yet).
+   */
+  pendingFolders?: number;
 }
 
 export interface EnumerateSharedOptions {
@@ -290,7 +308,13 @@ export async function enumerateSharedWithMe(
       counts.files += 1;
       found.files += 1;
       const size = nodeSize(node);
-      result.items.push({ ...entry, path: top, ...(size !== undefined ? { size } : {}) });
+      if (size !== undefined) found.bytes = (found.bytes ?? 0) + size;
+      result.items.push({
+        ...entry,
+        path: top,
+        ...(size !== undefined ? { size } : {}),
+        ...claimedContent(node),
+      });
       continue;
     }
     const remotePath = result.remotePaths.get(root.uid);
@@ -386,6 +410,7 @@ export async function walkFolder(
     } catch (error) {
       counts.listingErrors += 1;
       result.errors.push({ path: folder.relativePath, error: (error as Error).message });
+      start.found.pendingFolders = stack.length;
       start.onListed?.();
       continue;
     }
@@ -427,16 +452,19 @@ export async function walkFolder(
         counts.files += 1;
         start.found.files += 1;
         const size = nodeSize(raw);
+        if (size !== undefined) start.found.bytes = (start.found.bytes ?? 0) + size;
         result.items.push({
           path: relativePath,
           uid: node.uid,
           originalName,
           owner: start.owner,
           ...(size !== undefined ? { size } : {}),
+          ...claimedContent(raw),
         });
       }
     }
     stack.push(...subfolders.reverse());
+    start.found.pendingFolders = stack.length;
     start.onListed?.();
   }
 }
@@ -524,6 +552,31 @@ export async function downloadSharedRoots(
   }
 }
 
+/**
+ * After `downloadSharedRoots`: compares the size on disk of every file of a downloaded root with
+ * its declared size (`checkDownloadedSizes`, one `stat` each, nothing read). Problems become
+ * errors of the shared manifest (`check: 'size'`); the counts go to `enumeration.sizeCheck`.
+ */
+export async function checkSharedSizes(
+  outDir: string,
+  enumeration: SharedEnumeration,
+): Promise<SizeCheckCounts> {
+  const downloaded = new Set(
+    enumeration.roots
+      .filter((root) => root.download.status === 'downloaded')
+      .map((root) => root.localName),
+  );
+  const entries = enumeration.items.filter((item) => downloaded.has(item.path.split('/')[0] ?? ''));
+  const result =
+    entries.length === 0
+      ? { ...emptySizeCheck(), errors: [] }
+      : await checkDownloadedSizes(path.join(outDir, SHARED_SECTION), entries);
+  enumeration.errors.push(...result.errors);
+  const counts = { checked: result.checked, mismatch: result.mismatch, missing: result.missing };
+  enumeration.sizeCheck = counts;
+  return counts;
+}
+
 /** `--json` makes download print its transfer summary on stdout (shape unverified): kept raw. */
 function parseCliSummary(stdout: string): { cliSummary?: unknown } {
   const text = stdout.trim();
@@ -547,6 +600,8 @@ export interface SharedSummary {
   sheets: number;
   listingErrors: number;
   foldersNotListed: number;
+  /** Size check after the download; absent when nothing was downloaded. */
+  sizeCheck?: SizeCheckCounts;
 }
 
 /** Counts for exporter-manifest.json and the summary. Pure. */
@@ -564,12 +619,19 @@ export function summariseShared(enumeration: Readonly<SharedEnumeration>): Share
     sheets: enumeration.counts.sheets,
     listingErrors: enumeration.counts.listingErrors,
     foldersNotListed: enumeration.counts.foldersNotListed,
+    ...(enumeration.sizeCheck !== undefined ? { sizeCheck: { ...enumeration.sizeCheck } } : {}),
   };
 }
 
 /** True when everything shared was enumerated and downloaded (manual roots count as problems). */
 export function sharedComplete(summary: Readonly<SharedSummary>): boolean {
-  return summary.failed === 0 && summary.manual === 0 && summary.listingErrors === 0;
+  const sizeProblems = (summary.sizeCheck?.mismatch ?? 0) + (summary.sizeCheck?.missing ?? 0);
+  return (
+    summary.failed === 0 &&
+    summary.manual === 0 &&
+    summary.listingErrors === 0 &&
+    sizeProblems === 0
+  );
 }
 
 /**

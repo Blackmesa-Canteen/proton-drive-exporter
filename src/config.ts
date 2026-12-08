@@ -92,8 +92,18 @@ export const ExportConfigSchema = z.strictObject({
   paths: z.array(z.string().min(2)),
   /** Dry run only: folder depth still listed below a section root (root = 0). */
   maxDepth: z.number().int().nonnegative().optional(),
-  /** Check an existing export on disk (sidecar SHA-256, takeout files present). No network. */
+  /**
+   * Check an existing export on disk: SHA-1 of phase 1 files against the digest declared to
+   * Proton, SHA-256 of Docs/Sheets exports against their sidecars, presence of the rest.
+   */
   verify: z.boolean(),
+  /** Run the same check at the end of an export run (no prompt). */
+  verifyAfter: z.boolean(),
+  /**
+   * With `--verify` / `--verify-after`: first fetch the declared digests of takeout files that
+   * have none (`filesystem info` per file, read-only, 200 ms apart) and cache them.
+   */
+  fetchDigests: z.boolean(),
   /** Phase 2 only: export at most this many queued documents. */
   limit: z.number().int().positive().optional(),
   /** Phase 2 only: export only the queued documents with these UIDs. */
@@ -332,6 +342,8 @@ export interface RawCliOptions {
   path?: string[];
   maxDepth?: number;
   verify?: boolean;
+  verifyAfter?: boolean;
+  fetchDigests?: boolean;
   limit?: number;
   uid?: string[];
   onlyDocs?: boolean;
@@ -368,6 +380,8 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     paths: dedupeScopePaths((raw.path ?? []).map((p) => parseScopePath(p))),
     ...(raw.maxDepth !== undefined ? { maxDepth: raw.maxDepth } : {}),
     verify: raw.verify ?? false,
+    verifyAfter: raw.verifyAfter ?? false,
+    fetchDigests: raw.fetchDigests ?? false,
     ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
     uids: dedupe(raw.uid ?? []),
     onlyDocs: raw.onlyDocs ?? false,
@@ -397,6 +411,15 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     throw new ConfigError(
       '--limit and --uid select Docs/Sheets for phase 2; they cannot be combined with ' +
         '--dry-run or --skip-docs',
+    );
+  }
+  if (candidate.fetchDigests && !candidate.verify && !candidate.verifyAfter) {
+    throw new ConfigError('--fetch-digests only applies to --verify or --verify-after');
+  }
+  if (candidate.verifyAfter && (candidate.verify || candidate.dryRun)) {
+    throw new ConfigError(
+      '--verify-after verifies at the end of an export run; it cannot be combined with ' +
+        (candidate.verify ? '--verify (which verifies without exporting)' : '--dry-run'),
     );
   }
   if (candidate.verify) {

@@ -20,8 +20,19 @@ import { runProtonCli } from '../protonCli/spawn.js';
 import { writeJsonAtomic } from '../util/fs.js';
 import { sleep as defaultSleep, type Sleep } from '../util/sleep.js';
 import { CLI_CALL_DELAY_MS, kindFromMediaType, type QueuedDocument } from './docsQueue.js';
-import { emptySummary, type DryRunReport, type DryRunSectionSummary } from './dryRun.js';
-import { nodeSize, type ListChildren } from './listing.js';
+import {
+  dryRunTotals,
+  emptySummary,
+  type DryRunReport,
+  type DryRunSectionSummary,
+} from './dryRun.js';
+import { claimedContent, nodeSize, type ListChildren } from './listing.js';
+import {
+  addSizeChecks,
+  checkDownloadedSizes,
+  emptySizeCheck,
+  type SizeCheckCounts,
+} from './sizeCheck.js';
 import { retryingRun, type RetryingRunOptions } from './retry.js';
 import {
   addDocument,
@@ -127,6 +138,8 @@ export interface ScopedEnumeration {
   listCalls: number;
   /** `filesystem info` calls made. */
   infoCalls: number;
+  /** Size check after the download (`checkScopeSizes`); absent before. */
+  sizeCheck?: SizeCheckCounts;
 }
 
 export interface EnumerateScopeOptions {
@@ -338,12 +351,14 @@ export async function enumerateScope(
       content.counts.files += 1;
       found.files += 1;
       const size = nodeSize(node);
+      if (size !== undefined) found.bytes = (found.bytes ?? 0) + size;
       content.items.push({
         path: relativePath,
         uid: node.uid,
         originalName: node.name.ok ? node.name.value : null,
         owner,
         ...(size !== undefined ? { size } : {}),
+        ...claimedContent(node),
       });
     } else {
       await walkFolder(content, list, {
@@ -498,6 +513,51 @@ export async function downloadScope(
   }
 }
 
+/**
+ * After `downloadScope`: compares the size on disk of every file of each downloaded target with
+ * the size the uploading app declared (one `stat` per file, nothing read or hashed). A mismatch or
+ * a missing file becomes a phase 1 error of that target (`check: 'size'`), so it is listed in the
+ * section manifest and the summary and the phase ends "with errors". Counts go to
+ * `enumeration.sizeCheck`.
+ */
+export async function checkScopeSizes(
+  outDir: string,
+  enumeration: ScopedEnumeration,
+): Promise<SizeCheckCounts> {
+  let total = emptySizeCheck();
+  for (const target of enumeration.targets) {
+    if (target.status !== 'downloaded') continue;
+    const result = await checkDownloadedSizes(
+      path.join(outDir, target.section),
+      target.content.items,
+    );
+    target.content.errors.push(...result.errors);
+    total = addSizeChecks(total, result);
+  }
+  enumeration.sizeCheck = total;
+  return total;
+}
+
+/** Files and bytes of the resolved files and folders that `downloadScope` would fetch. Pure. */
+export function scopeDownloadTotals(enumeration: Readonly<ScopedEnumeration>): {
+  files: number;
+  bytes: number;
+  filesWithSize: number;
+} {
+  const totals = { files: 0, bytes: 0, filesWithSize: 0 };
+  for (const target of downloadableTargets(enumeration)) {
+    for (const item of target.content.items) {
+      totals.files += 1;
+      const size = item.claimedSize ?? item.size;
+      if (size !== undefined) {
+        totals.bytes += size;
+        totals.filesWithSize += 1;
+      }
+    }
+  }
+  return totals;
+}
+
 /** `--json` makes download print its transfer summary on stdout (shape unverified). */
 function parseCliSummary(stdout: string): unknown {
   const text = stdout.trim();
@@ -530,6 +590,28 @@ function uidOf(entry: unknown): string | undefined {
   return typeof uid === 'string' && uid.length > 0 ? uid : undefined;
 }
 
+/** Item fields that describe the content Proton holds (see `claimedContent`). */
+const CLAIMED_FIELDS = [
+  'claimedSize',
+  'claimedSha1',
+  'revisionUid',
+  'claimedDigestsFetchedAt',
+] as const;
+
+/**
+ * `next` replacing `previous` (same uid). The claimed size, SHA-1 and revision of `previous` are
+ * kept when `next` has none of them and does not name another revision (for example an entry
+ * written without a listing), so recorded digests are not lost by a merge. Pure.
+ */
+function keepClaimed(previous: unknown, next: Record<string, unknown>): Record<string, unknown> {
+  if (typeof previous !== 'object' || previous === null) return next;
+  if (CLAIMED_FIELDS.some((field) => next[field] !== undefined)) return next;
+  const old = previous as Record<string, unknown>;
+  const kept: Record<string, unknown> = {};
+  for (const field of CLAIMED_FIELDS) if (old[field] !== undefined) kept[field] = old[field];
+  return { ...next, ...kept };
+}
+
 /** `existing` with `update`'s entries replacing those of the same uid, new ones appended. */
 function mergeByUid(
   existing: readonly unknown[],
@@ -546,7 +628,7 @@ function mergeByUid(
     const next = uid === undefined ? undefined : replacement.get(uid);
     if (uid === undefined || next === undefined) return entry;
     used.add(uid);
-    return next;
+    return keepClaimed(entry, next);
   });
   for (const entry of update) {
     const uid = uidOf(entry);
@@ -745,6 +827,7 @@ export async function scopedDryRun(
         summary.bytes += item.size;
         summary.filesWithSize += 1;
       }
+      if (item.claimedSha1 !== undefined) summary.filesWithSha1 += 1;
     }
     if (target.section === 'shared-with-me') summary.sharedRoots += 1;
     if (target.section === 'devices') {
@@ -755,15 +838,7 @@ export async function scopedDryRun(
   const sections = [...summaries.values()];
   const devicesSummary = summaries.get('devices');
   if (devicesSummary !== undefined) devicesSummary.devices = devices.size;
-  const totals = { files: 0, folders: 0, bytes: 0, filesWithSize: 0, docs: 0, sheets: 0 };
-  for (const summary of sections) {
-    totals.files += summary.files;
-    totals.folders += summary.folders;
-    totals.bytes += summary.bytes;
-    totals.filesWithSize += summary.filesWithSize;
-    totals.docs += summary.docs;
-    totals.sheets += summary.sheets;
-  }
+  const totals = dryRunTotals(sections);
   return {
     dryRunVersion: 1,
     scope: [...paths],

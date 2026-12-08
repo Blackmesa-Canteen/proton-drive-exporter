@@ -79,7 +79,11 @@
       "mediaType": "image/png",
       "activeRevision": {
         "claimedSize": 1203344,
-        "storageSize": 1205000
+        "storageSize": 1205000,
+        "claimedDigests": {
+          "sha1": "5d41402abc4b2a76b9719d911017c592ae0b1d2c",
+          "sha1Verified": false
+        }
       },
       "isShared": false,
       "isSharedByUrl": false,

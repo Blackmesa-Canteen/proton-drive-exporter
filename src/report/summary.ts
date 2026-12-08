@@ -2,23 +2,17 @@ import type { Phase2Report } from '../docsExport/run.js';
 import type { DryRunReport } from '../takeout/dryRun.js';
 import type { QueuedDocument } from '../takeout/docsQueue.js';
 import type { ScopeTarget } from '../takeout/scoped.js';
+import { formatBytes, formatElapsed } from '../tui/progress.js';
 import type { Symbols } from '../tui/symbols.js';
 import type { SharedSummary } from '../takeout/sharedWithMe.js';
 import type { TrashSummary } from '../takeout/trash.js';
 import type { ExporterManifest } from './exporterManifest.js';
+import type { FetchDigestsResult } from '../takeout/fetchDigests.js';
+import { FETCH_SECONDS_PER_FILE } from '../takeout/fetchDigests.js';
+import type { SizeCheckCounts } from '../takeout/sizeCheck.js';
 import type { VerifyReport } from './verify.js';
 
-/** `1536` → `1.5 KiB`. */
-export function formatBytes(bytes: number): string {
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return unit === 0 ? `${value} ${units[0]}` : `${value.toFixed(1)} ${units[unit]}`;
-}
+export { formatBytes };
 
 function queuePaths(queue: readonly QueuedDocument[], symbols: Readonly<Symbols>): string[] {
   return queue.map(
@@ -64,6 +58,12 @@ export function formatDryRunSummary(
   lines.push(
     '',
     `Total: ${totals.files} files, ${totals.folders} folders, ${formatBytes(totals.bytes)}`,
+    ...(totals.files > 0
+      ? [
+          `Proton holds the SHA-1 the uploading app declared for ${totals.filesWithSha1} of ` +
+            `${totals.files} files (--verify compares it after the export)`,
+        ]
+      : []),
     `Docs: ${totals.docs}`,
     `Sheets: ${totals.sheets}`,
   );
@@ -108,6 +108,7 @@ export function formatPhase1Summary(
   if (phase1.takeoutExitCode !== 0 && manifest.scope === undefined) {
     lines.push(`${symbols.warn} takeout exited with code ${String(phase1.takeoutExitCode)}`);
   }
+  lines.push(...formatSizeCheckLine(phase1.sizeCheck, symbols));
   lines.push(
     '',
     `Phase 1 ${phase1.status === 'completed' ? `${symbols.ok} completed` : `${symbols.fail} completed with errors`}`,
@@ -244,6 +245,7 @@ export function formatSharedSummary(
   if (summary.listingErrors > 0) {
     lines.push(`${symbols.warn} ${summary.listingErrors} shared folders could not be listed`);
   }
+  lines.push(...formatSizeCheckLine(summary.sizeCheck, symbols));
   if (summary.failed > 0) {
     lines.push(`${symbols.warn} Run again to retry: existing files are skipped, folders merged.`);
   }
@@ -271,23 +273,61 @@ export function formatTrashSummary(
   return lines;
 }
 
-/** Human summary of `--verify`. File paths only with `verbose`. Pure. */
+/** Rough duration of `--fetch-digests` for `files` lookups (shell start included). Pure. */
+export function fetchDigestsEstimate(files: number): string {
+  return formatElapsed(5_000 + files * FETCH_SECONDS_PER_FILE * 1_000);
+}
+
+/**
+ * Human summary of `--verify`, saying what each check proves. File paths only with `verbose`.
+ * Pure.
+ */
 export function formatVerifySummary(
   report: Readonly<VerifyReport>,
   symbols: Readonly<Symbols>,
   verbose = false,
 ): string[] {
   const { phase1, phase2 } = report;
+  const { digest } = phase1;
+  const digestTotal = digest.ok + digest.mismatch + digest.missing;
   const lines = [
     `Docs/Sheets (phase 2): ${phase2.ok} ok, ${phase2.mismatch} mismatch, ${phase2.missing} ` +
       'missing (size and SHA-256 against each .manifest.json)',
+    `  ${symbols.bullet} Compared with the checksum recorded at download time. They cannot be ` +
+      "compared with Proton's copy: the editor converts them on export.",
     `Files (phase 1): ${phase1.ok} present, ${phase1.mismatch} mismatch, ${phase1.missing} missing`,
   ];
-  if (phase1.ok + phase1.mismatch + phase1.missing > phase1.sizeChecked) {
+  if (digestTotal > 0) {
     lines.push(
-      `  ${symbols.bullet} Existence only: takeout's manifests record no size or checksum ` +
-        `(sizes compared for ${phase1.sizeChecked} files). The official CLI verifies content ` +
-        'while downloading.',
+      `  ${symbols.bullet} ${digestTotal} compared by SHA-1 with the digest the uploading app ` +
+        `declared to Proton (${digest.ok} ok, ${digest.mismatch} mismatch, ${digest.missing} ` +
+        'missing); this does not depend on the official CLI that downloaded them.',
+    );
+  }
+  const sizeOnly = phase1.sizeChecked - (digest.ok + digest.mismatch);
+  if (sizeOnly > 0) {
+    lines.push(
+      `  ${symbols.bullet} ${sizeOnly} compared by size only (no digest recorded for them).`,
+    );
+  }
+  if (phase1.existenceOnly > 0) {
+    lines.push(
+      `  ${symbols.bullet} Existence only for ${phase1.existenceOnly}: takeout's manifests record ` +
+        'no size or checksum.',
+    );
+  }
+  if (phase1.revisionChanged > 0) {
+    lines.push(
+      `  ${symbols.warn} ${phase1.revisionChanged} changed in Proton after the export: the digest ` +
+        'is of the newer version, so they were not compared. Export them again to update them.',
+    );
+  }
+  if (phase1.digestsFetchable > 0) {
+    lines.push(
+      `  ${symbols.warn} ${phase1.digestsFetchable} takeout files have no recorded digest. For a ` +
+        'full check run --verify --fetch-digests: it asks Proton for each digest (one read-only ' +
+        `lookup per file, about ${fetchDigestsEstimate(phase1.digestsFetchable)}), keeps them, ` +
+        'then hashes.',
     );
   }
   if (phase1.unknownManifests > 0) {
@@ -314,6 +354,49 @@ export function formatVerifySummary(
         : `${symbols.fail} ${report.problems.length} problems found.`,
   );
   return lines;
+}
+
+/** Lines about `--fetch-digests` (counts only). Pure. */
+export function formatFetchDigestsSummary(
+  result: Readonly<FetchDigestsResult>,
+  symbols: Readonly<Symbols>,
+): string[] {
+  const lines = [
+    `Digests fetched from Proton: ${result.fetched} of ${result.planned} takeout files` +
+      (result.withoutDigest > 0 ? ` (${result.withoutDigest} have no digest in Proton)` : ''),
+  ];
+  if (result.failed > 0) {
+    lines.push(
+      `  ${symbols.warn} ${result.failed} could not be looked up (gone from Proton, or not ` +
+        'addressable); they are checked for existence only and asked again next time.',
+    );
+  }
+  if (result.unaddressable > 0) {
+    lines.push(
+      `  ${symbols.warn} ${result.unaddressable} cannot be addressed in an official CLI path; ` +
+        'existence only.',
+    );
+  }
+  if (result.stopped !== null) lines.push(`  ${symbols.fail} Stopped: ${result.stopped}`);
+  for (const written of result.written) lines.push(`Cached in ${written}`);
+  return lines;
+}
+
+/** One line about the size check after a download, or none. Pure. */
+export function formatSizeCheckLine(
+  sizeCheck: Readonly<SizeCheckCounts> | undefined,
+  symbols: Readonly<Symbols>,
+): string[] {
+  if (sizeCheck === undefined || sizeCheck.checked === 0) return [];
+  const problems = sizeCheck.mismatch + sizeCheck.missing;
+  return [
+    problems === 0
+      ? `${symbols.ok} Size check: ${sizeCheck.checked} downloaded files have the size the ` +
+        'uploader declared to Proton'
+      : `${symbols.fail} Size check: ${sizeCheck.mismatch} of ${sizeCheck.checked} downloaded ` +
+        `files differ in size from what the uploader declared, ${sizeCheck.missing} are missing ` +
+        '(listed as errors in the section manifest; --verbose with --verify shows them)',
+  ];
 }
 
 /** Takeout panel: where the plaintext downloads go. Pure. */

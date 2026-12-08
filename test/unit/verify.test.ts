@@ -96,6 +96,10 @@ describe('verifyExport', () => {
       missing: 1,
       sizeChecked: 0,
       unknownManifests: 1,
+      digest: { ok: 0, mismatch: 0, missing: 0 },
+      existenceOnly: 2,
+      revisionChanged: 0,
+      digestsFetchable: 0,
     });
     expect(report.problems).toEqual([
       {
@@ -172,7 +176,10 @@ describe('verifyExport', () => {
     expect(lines[0]).toBe(
       'Docs/Sheets (phase 2): 2 ok, 0 mismatch, 0 missing (size and SHA-256 against each .manifest.json)',
     );
-    expect(lines.join('\n')).toContain("Existence only: takeout's manifests record no size");
+    expect(lines.join('\n')).toContain(
+      "Existence only for 2: takeout's manifests record no size or checksum.",
+    );
+    expect(lines[1]).toContain("cannot be compared with Proton's copy");
     expect(lines.join('\n')).toContain('1 .manifest.json files had an unknown shape');
     expect(lines.at(-1)).toBe('[ok] Everything checked is present and intact.');
   });

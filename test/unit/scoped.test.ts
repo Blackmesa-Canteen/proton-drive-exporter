@@ -542,11 +542,17 @@ describe('downloadScope and section manifests', () => {
       { section: 'my-files', items: 3, docsAndSheets: 2, errors: 0 },
     ]);
 
-    // --verify checks the scoped manifest's items even without a takeout run manifest.
+    // The listing recorded what the uploader declared (real fixture: claimedSize 47805 etc.).
+    expect(manifest.items?.[0]).toMatchObject({
+      claimedSize: 47805,
+      revisionUid: `${VOL}~PdeTestLnk000000000011~PdeTestRev000000000002`,
+    });
+    // --verify checks the scoped manifest's items even without a takeout run manifest; the stub
+    // wrote 1-byte files, so every declared size differs.
     const report = await verifyExport(tmp);
-    expect(report.phase1).toMatchObject({ ok: 3, missing: 0 });
+    expect(report.phase1).toMatchObject({ ok: 0, mismatch: 3, missing: 0, sizeChecked: 3 });
     await rm(path.join(tmp, 'my-files', 'pde-test', 'README.txt'));
-    expect((await verifyExport(tmp)).phase1).toMatchObject({ ok: 2, missing: 1 });
+    expect((await verifyExport(tmp)).phase1).toMatchObject({ mismatch: 2, missing: 1 });
   });
 
   it('a failed download keeps its items out of the manifest and records the error', async () => {

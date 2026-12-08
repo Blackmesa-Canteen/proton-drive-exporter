@@ -85,6 +85,8 @@ describe('resolveConfig', () => {
       ephemeralProfile: false,
       dryRun: false,
       verify: false,
+      verifyAfter: false,
+      fetchDigests: false,
       paths: [],
       uids: [],
       onlyDocs: false,
@@ -187,6 +189,8 @@ describe('command line', () => {
       dryRun: true,
       maxDepth: 2,
       verify: false,
+      verifyAfter: false,
+      fetchDigests: false,
       paths: ['/my-files/Taxes', '/devices/Laptop/Documents'],
       uids: [],
       onlyDocs: false,
@@ -229,6 +233,19 @@ describe('command line', () => {
     });
   });
 
+  it('maps --verify-after and --fetch-digests', async () => {
+    expect(await parseArgs(['--verify', '--fetch-digests'])).toMatchObject({
+      verify: true,
+      fetchDigests: true,
+      verifyAfter: false,
+    });
+    expect(await parseArgs(['--verify-after', '--fetch-digests'])).toMatchObject({
+      verify: false,
+      verifyAfter: true,
+      fetchDigests: true,
+    });
+  });
+
   it.each([
     [['--pace', '0-2']],
     [['--only-docs', '--skip-docs']],
@@ -251,6 +268,9 @@ describe('command line', () => {
     [['--verify', '--only-docs']],
     [['--verify', '--logout-after']],
     [['--verify', '--limit', '2']],
+    [['--fetch-digests']],
+    [['--verify-after', '--verify']],
+    [['--verify-after', '--dry-run']],
     [['--path', 'my-files/Taxes']],
     [['--path', '/photos/2024']],
     [['--path', '/my-files']],

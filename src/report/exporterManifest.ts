@@ -12,6 +12,7 @@ import type { SectionManifests } from '../takeout/manifests.js';
 import type { Phase1Attempt } from '../takeout/retry.js';
 import type { TakeoutResult } from '../takeout/run.js';
 import type { SharedSummary } from '../takeout/sharedWithMe.js';
+import type { SizeCheckCounts } from '../takeout/sizeCheck.js';
 import type { TrashSummary } from '../takeout/trash.js';
 import { writeJsonAtomic, writeJsonAtomicSync } from '../util/fs.js';
 
@@ -72,6 +73,11 @@ export interface ExporterManifest {
      * when `--phase1-retries` re-ran it). Optional, so the manifest version stays 1.
      */
     attempts?: Phase1Attempt[];
+    /**
+     * `--path` runs: the size check right after the download (one `stat` per file against the
+     * size declared to Proton). Problems are errors in the section manifests. Optional.
+     */
+    sizeCheck?: SizeCheckCounts;
   } | null;
   /** `--include shared-with-me`; null when not selected. */
   sharedWithMe: SharedSummary | null;
@@ -216,6 +222,7 @@ export interface ScopedPhase1Input {
   version: VersionInfo | null;
   complete: boolean;
   sections: readonly { section: string; items: number; docsAndSheets: number; errors: number }[];
+  sizeCheck?: SizeCheckCounts;
 }
 
 /** Copy of `manifest` with `scope` and the phase 1 result of a scoped run (`--path`). Pure. */
@@ -255,6 +262,7 @@ export function withScopedPhase1(
       sections,
       missingSectionManifests: [],
       totals,
+      ...(input.sizeCheck !== undefined ? { sizeCheck: { ...input.sizeCheck } } : {}),
     },
     sharedWithMe: manifest.sharedWithMe,
     trash: manifest.trash,
