@@ -23,10 +23,8 @@ we will keep you informed and credit you in the advisory unless you prefer other
 | Older 0.x releases                               | no                                 |
 | `main` branch                                    | best effort, fixes land here first |
 
-Before the first release (0.1.0) only `main` exists. Fixes are released as a new 0.x version;
-there are no backports to older releases while the project is at 0.x. The container image of a
-release is rebuilt only for a new release, so OS-package fixes in the base image reach users with
-the next release.
+Fixes are released as a new 0.x version, without backports. A release's container image is not
+rebuilt, so OS-package fixes in the base image reach users with the next release.
 
 ## Threat model
 

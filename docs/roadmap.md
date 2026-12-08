@@ -14,8 +14,8 @@ Decisions by the maintainer on 2026-12-08. Items are small and concrete on purpo
   continue.
 - Done (2026-12-08): first-run note in `scripts/pde`: say that the image (about 1.5 GB) is being pulled once
   before the first run, so a quiet minute does not look like a hang.
-- Integrity verification with the uploader's claimed digests and the end-of-run offer to verify
-  (in progress).
+- Done (2026-12-08): integrity verification with the uploader's declared digests (`--verify`,
+  `--fetch-digests`) and the end-of-run offer to verify (`--verify-after`).
 - Done (2026-12-08): a human-readable receipt `report.md` in the output folder: what was exported, what was
   skipped or failed and why, verification results, the Docs/Sheets format limitations, how to
   re-run.

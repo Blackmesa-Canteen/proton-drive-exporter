@@ -180,7 +180,7 @@ mock page in `test/e2e-mock/page/`; nothing below has been checked against real 
       whether the menu stays open or closes after a format click (the code handles both).
 
 Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=sheet`, an iframe with
-`sheet-editor.html`); the facts are in section 1, these details are not verified in a real run.
+`sheet-editor.html`); the facts are in "Verified facts", these details are not verified in a real run.
 
 - [ ] Exact roles of the real Sheets menubar entries: `menuitem` (assumed, with `button` as the
       fallback for "File" only) for File, Download and the three formats. If Download or the
@@ -221,10 +221,10 @@ Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=shee
       route). Browser-internal traffic (component updates, Safe Browsing) is not routed by
       Playwright and is not covered by the allowlist.
 - [ ] Readiness: visible `document-name-dropdown` or `sheet-name-input` (decryption finished,
-      section 1), child frames
+      "Verified facts"), child frames
       loaded, then the realtime status `changes-info-e2e-encrypted` with no connecting/saving
       spinner (up to `syncTimeoutMs` 20 s, then the export goes on anyway), then 0.3 s settle.
-      The source facts are in section 1; unverified in a real run: that the status test ids are
+      The source facts are in "Verified facts"; unverified in a real run: that the status test ids are
       rendered as read (and in which states `changes-info-limited` shows), and whether 120 s
       readiness and 120 s download timeouts suit large documents (both are configurable since
       2026-12-08: `--editor-timeout`, `--download-timeout`). First real run: document 1
@@ -250,6 +250,8 @@ Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=shee
       in a row without a working attempt it stops. Tested with the mock only (the test closes the
       context); never seen with a real crash.
 
+## Settled since: real runs and source reads by topic (each lists what is still unknown)
+
 ### Verified on 2026-12-08 against proton-drive 0.9.0 (linux-x64, checksum pinned), SDK js@0.22.2
 
 - `version --json` prints TEXT, not JSON (three lines: `Proton Drive CLI cli-drive@0.9.0+75612299`,
@@ -270,10 +272,10 @@ Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=shee
 - Help texts: takeout "never changes anything in your account ... Proton Docs or Sheets are not
   supported yet"; download "Proton Docs or Sheets will be skipped."
 - Still unverified: `takeout run --json` stdout, section manifest contents, file-node JSON,
-  every editor/browser assumption in section 3. (`filesystem info --json` shape: see 3b.)
-- CORRECTION (3b, from the 0.9.0 source): a node UID replaces a name only BELOW a section root.
+  every editor/browser assumption in "Unknowns". (`filesystem info --json` shape: see the M3 section below.)
+- CORRECTION (M3 section below, from the 0.9.0 source): a node UID replaces a name only BELOW a section root.
   The first segment after `/shared-with-me/` is matched by name (or by UID only when the name is
-  unreadable). Shared roots therefore cannot always be addressed by UID; see 3b.
+  unreadable). Shared roots therefore cannot always be addressed by UID; see the M3 section below.
 
 ### Verified on 2026-12-08 for M3 (real read-only calls, results redacted)
 
@@ -335,7 +337,7 @@ Still unverified after M3 (need a real account with such data, or a real downloa
       summary on stdout looks like. Phase 2 places shared Docs/Sheets at that predicted path.
 - [ ] Shape of trashed nodes (`trashTime`? sizes?) in `/trash` and `/photos-trash` listings.
 - [x] File-node fields (`activeRevision.claimedSize` etc.): verified 2026-12-08 on
-      `/my-files/pde-test` (section 6, `--path` entry): regular files carry
+      `/my-files/pde-test` (a `--path` run's listing; see "declared digests" below): regular files carry
       `activeRevision.claimedSize` and `totalStorageSize`; Docs/Sheets carry no `claimedSize`.
       Trashed nodes are still unverified.
 - [ ] Takeout per-file manifest and section manifest contents in a real takeout (source-read

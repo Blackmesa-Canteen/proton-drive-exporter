@@ -1,478 +1,333 @@
-# Usage in detail
+# Usage reference
 
-The README has the short version. This page lists every flag and what the tool does in each phase.
-With the container, replace `proton-drive-exporter` by `./pde` (see [container.md](container.md));
-from a checkout, by `pnpm dev`.
+Every option and what the tool does in each stage. Commands are written `proton-drive-exporter`;
+in the container use `./pde` ([container.md](container.md)), from a checkout `node dist/cli.js`
+or `pnpm dev`. The design overview is in the [README](../README.md#how-it-works).
 
-## How it works
+## Options
 
-- **Files, device backups and photos** are downloaded by Proton's official
-  [`proton-drive` CLI](https://proton.me/support/drive-cli) (`takeout run`), which this tool runs
-  as a subprocess after checking the binary against a pinned SHA-512 checksum.
-- **Proton Docs and Sheets** are skipped by the official CLI. This tool opens each one in the real
-  Proton web editor in a browser window (Playwright) and clicks the editor's own _Download_ menu,
-  one document at a time.
-- A manifest records what was exported, skipped or failed.
+As printed by `--help`, in the same order.
 
-Only an allowlist of read-only official CLI commands can be run (enforced in code, covered by
-tests). In the browser the tool only clicks the Download menu entries: it never types into a
-document, never presses a key and never uses the PDF entry. It never calls Proton's HTTP API
-itself, never sends telemetry, and never runs several documents in parallel or retries in a tight
-loop.
+| Option                         | Meaning                                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-V`, `--version`              | print the version                                                                                                                                       |
+| `--out <dir>`                  | output folder (default `./proton-drive-export`; `/data/export` in the container)                                                                        |
+| `--include <section>`          | repeatable: `my-files`, `devices`, `photos`, `revisions`, `shared-with-me`, `trash` (default `my-files`, `devices`, `photos`)                           |
+| `--path <remote>`              | repeatable: only this Drive folder or file, below `/my-files`, `/devices/<device>` or `/shared-with-me/<item>`; `--include` then ignored except `trash` |
+| `--docs-formats <list>`        | comma-separated: `docx`, `odt`, `html`, `txt`, `md` (default `docx`; `pdf` is refused)                                                                  |
+| `--sheets-formats <list>`      | comma-separated: `xlsx`, `csv`, `tsv` (default `xlsx`)                                                                                                  |
+| `--pace <min>-<max>`           | random pause between documents in seconds, minimum 1 (default `2-5`)                                                                                    |
+| `--headless`                   | no browser window (needs a profile that is already signed in)                                                                                           |
+| `--browser-channel <channel>`  | `chromium` (default, Playwright's), `chrome` or `msedge` (an installed browser)                                                                         |
+| `--logout-after`               | at the end, `proton-drive auth logout` and delete the browser profile                                                                                   |
+| `--ephemeral-profile`          | temporary browser profile, deleted at the end (sign in every run)                                                                                       |
+| `--dry-run`                    | list files, Docs and Sheets; no download, no browser                                                                                                    |
+| `--max-depth <n>`              | dry run only: list folders down to depth `n` below each root (root = 0; default unlimited)                                                              |
+| `--only-docs`                  | phase 2 only, queue from `<out>/exporter-manifest.json`, else `<out>/dry-run.json`                                                                      |
+| `--limit <n>`                  | phase 2: only the first `n` queued Docs/Sheets                                                                                                          |
+| `--uid <uid>`                  | phase 2: only the queued document `<volumeId>~<linkId>`, repeatable                                                                                     |
+| `--verify`                     | check an existing export on disk, offline ([Integrity](#integrity))                                                                                     |
+| `--verify-after`               | run the same check at the end of an export run, without asking                                                                                          |
+| `--fetch-digests`              | with `--verify` or `--verify-after`: first fetch the declared SHA-1 of takeout files (read-only, about 0.7 s per file)                                  |
+| `--skip-docs`                  | phase 1 only, no browser                                                                                                                                |
+| `--phase1-retries <n>`         | re-run a failed takeout or `--path` download up to `n` times (0-10, default 3)                                                                          |
+| `--editor-timeout <seconds>`   | phase 2: time a document may take to open in the editor (30-3600, default 120)                                                                          |
+| `--download-timeout <seconds>` | phase 2: time the editor may take to produce the file (30-3600, default 120)                                                                            |
+| `--non-interactive`            | never prompt; JSON result on stdout, text on stderr                                                                                                     |
+| `--cli-path <path>`            | the official `proton-drive` binary (default: `PATH`, then `~/.local/bin`)                                                                               |
+| `--allow-unverified-cli`       | run a `proton-drive` binary whose SHA-512 is not pinned in `cli-checksums.json`                                                                         |
+| `--no-screenshots`             | no error screenshots (they may show document content)                                                                                                   |
+| `--verbose`                    | debug logging, including document names, IDs and local paths                                                                                            |
+| `-h`, `--help`                 | print the options                                                                                                                                       |
+
+Refused combinations: `--only-docs` with `--skip-docs` or `--dry-run`; `--max-depth` without
+`--dry-run`; `--limit`/`--uid` with `--dry-run` or `--skip-docs`; `--fetch-digests` without
+`--verify`/`--verify-after`; `--verify-after` with `--verify` or `--dry-run`; `--verify` with
+`--dry-run`, `--only-docs`, `--skip-docs`, `--logout-after`, `--limit` or `--uid`.
+
+## One run
+
+```mermaid
+sequenceDiagram
+  actor You
+  participant T as proton-drive-exporter
+  participant C as proton-drive CLI
+  participant B as Chromium, docs.proton.me
+  participant D as Output folder
+  T->>C: preflight: checksum, version, filesystem list /
+  opt interactive, no --path or --include
+    T->>C: filesystem list /my-files and /devices
+    T->>You: picker: what should be exported?
+  end
+  T->>You: Start the takeout? / Download these folders?
+  T->>C: phase 1: takeout run, or filesystem download per --path
+  C->>D: files, section manifest.json
+  T->>D: exporter-manifest.json with the Docs/Sheets queue
+  T->>You: Export N Docs/Sheets through the web editor?
+  loop each queued document, one at a time, 2-5 s apart
+    T->>B: open the editor URL
+    B-->>T: header shown, status end-to-end encrypted
+    T->>B: click title menu (Doc) or File (Sheet), Download, format
+    B-->>T: download
+    T->>D: file + .manifest.json sidecar, manifest checkpoint
+  end
+  opt interactive and something was exported
+    T->>You: Verify the export now? (default No)
+  end
+  T->>D: report.md
+```
+
+Before the preflight, a run in a folder that already holds `exporter-manifest.json` shows the
+previous run and asks to continue ([Continuing](#continuing-an-export)). A document whose sidecar
+and SHA-256 still match is skipped without opening the browser. `--logout-after` runs last, also
+after a failure. An interactive run ends by printing the same run as a `--non-interactive`
+command line.
 
 ## Preflight
 
-Log in to the official CLI first: `proton-drive auth login` (the container does this for you when
-needed). Every run starts with a preflight: it locates `proton-drive` (`--cli-path`, `PATH`,
-`~/.local/bin`), refuses a binary whose SHA-512 is not pinned in `cli-checksums.json` (override:
-`--allow-unverified-cli`), reads `proton-drive version --json` and checks the login with
-`filesystem list /`.
-
-## Dry run (`--dry-run`)
-
-```sh
-proton-drive-exporter --out ~/Exports/proton --dry-run
-```
-
-- Walks `/my-files`, every device and (with `--include shared-with-me`) the items shared with you
-  with `filesystem list`, one folder at a time with a short pause, and prints counts of files,
-  folders, bytes, Docs and Sheets (`--verbose` adds the paths of the Docs and Sheets). It also
-  writes `<out>/dry-run.json` when the output folder can be created. Photos, revisions and the
-  trash are not counted.
-- **One folder at a time, on purpose:** every folder costs one `filesystem list` call of the
-  official CLI, strictly one after another with a 0.2 s pause. The tool keeps one CLI process open
-  for these calls (the CLI's own shell mode), so after a start of about 5 s each folder takes
-  about 1 s: a Drive with 500 folders takes about 10 minutes. If the shell mode does not work,
-  the tool says so once and starts the CLI per folder instead (about 5 s per folder, 40 minutes
-  for 500 folders). The progress line shows folders listed, folders found but not listed yet,
-  files and bytes so far, Docs and Sheets found, the elapsed time and an estimate of the time
-  left (see [Progress and estimates](#progress-and-estimates)). `--max-depth <n>` stops
-  descending below depth `n` (the section or device root is depth 0) and reports how many folders
-  it did not list.
-- The summary also says for how many files Proton holds the SHA-1 that the uploading app
-  declared; `--verify` compares it after an export (see [Integrity](#integrity)).
+Every run except `--only-docs` and `--verify` (unless `--fetch-digests` needs the CLI) starts
+with it: locate `proton-drive` (`--cli-path`, `PATH`, `~/.local/bin`), refuse a binary whose
+SHA-512 is not pinned in `cli-checksums.json` (unless `--allow-unverified-cli`), read
+`proton-drive version --json`, and check the login with `filesystem list /`. Sign in to the CLI
+first with `proton-drive auth login` (the container does this for you). Interactively, a missing
+login offers "Check again" after you signed in in another terminal.
 
 ## Continuing an export
 
-When the output folder already holds `exporter-manifest.json` from an earlier run, every run
-(except `--verify` and `--dry-run`) starts with a short **Previous run** panel, before the
-preflight and before anything is downloaded or a browser opens: when that run finished, its scope
-or sections, the phase 1 status and counts (files, Docs/Sheets queued, skipped, errors), the
-phase 2 result (exported, skipped, failed, not attempted) and how many Docs and Sheets remain.
-Then it asks "Continue this export?" (default Yes). No stops without changing anything; for a
-separate export, choose another `--out`. A non-interactive run prints one line on stderr instead
-and continues.
+When `<out>/exporter-manifest.json` exists, every run except `--verify` and `--dry-run` first
+shows a **Previous run** panel (when it finished, scope or sections, phase 1 counts, phase 2
+result, Docs and Sheets remaining) and asks "Continue this export?" (default Yes). No stops
+without changing anything; use another `--out` for a separate export. Non-interactive runs print
+one line on stderr and continue.
 
-## Choosing what to export (interactive picker)
+## Picker
 
-An interactive run without `--path` and without `--include` asks what to export, after the
-preflight. It lists the top level of `/my-files` and `/devices` (one read-only `filesystem list`
-each, through the CLI shell) and shows a multi-select with:
+An interactive run (export or dry run) without `--path`, `--include`, `--only-docs` or
+`--verify` lists the top level of `/my-files` and `/devices` after the preflight (one read-only
+`filesystem list` each) and offers a multi-select:
 
-- "Everything in My files" (takeout `my-files`), followed by each top-level folder of My files;
-- "Devices (all)" (takeout `devices`), followed by each device;
-- "Photos (takeout)", "Shared with me" and "Trash inventory" (listed only, nothing downloaded).
+- "Everything in My files", then each top-level folder of My files;
+- "Devices (all)", then each device;
+- "Photos (takeout)", "Shared with me", "Trash inventory" (listed only, nothing downloaded).
 
-Only names are shown (sizes would cost one call per folder). Ticking whole sections runs them as
-with `--include`; ticking single folders or devices runs them as repeated `--path` (plus
-`--include trash` when "Trash inventory" is ticked). A folder inside a ticked whole section is
-covered by it. Single folders cannot be combined with another whole section in one run, because a
-`--path` run downloads only the given folders; the picker says so and asks again. The defaults
-(My files, Devices, Photos) are preselected, or the folders of the previous run in this output
-folder. The equivalent command line at the end reflects the choice. Folders whose name cannot be
-used in a CLI path (unreadable, or a name that looks like a node UID) are not offered one by one;
-the whole sections still include them. If `/my-files` cannot be listed, the run goes on with the
-defaults and says so. Non-interactive runs never show the picker.
+Whole sections run as `--include`; single folders or devices as repeated `--path` (plus
+`--include trash` if ticked). A folder inside a ticked section is covered by it. Single folders
+cannot be combined with another whole section, because a `--path` run downloads only the given
+folders; the picker says so and asks again. Preselected: the folders of the previous run in this
+output folder, otherwise My files, Devices and Photos. Only names are shown (sizes would cost one
+call per folder). Names that cannot be used in a CLI path are not offered one by one; their
+section still includes them. If `/my-files` cannot be listed, the run continues with the default
+sections.
+
+## Dry run
+
+`--dry-run` walks the selected sections among `/my-files`, `/devices` and (with
+`--include shared-with-me`) `/shared-with-me`, one `filesystem list` per folder, and prints
+counts of files, folders, bytes, Docs and Sheets, and how many files have a declared SHA-1
+(`--verbose` adds the Docs and Sheets paths). Photos, revisions and the trash are not counted. It
+writes `<out>/dry-run.json` when the output folder can be created. With `--path` it lists only
+those paths, and `--max-depth` counts from each path.
+
+Folders are listed strictly one after another with a 0.2 s pause, through one long-lived CLI
+process (the CLI's shell mode): about 5 s to start, then about 1 s per folder, so 500 folders take
+about 10 minutes. If the shell mode fails, the tool says so once and starts the CLI per folder
+(about 5 s each).
 
 ## Phase 1: files, device backups, photos
 
-- Without `--dry-run`, the tool asks for confirmation, runs `proton-drive takeout run` for the
-  selected sections (`my-files`, `devices`, `photos`, `revisions`), reads the takeout manifests,
-  and writes `<out>/exporter-manifest.json` with a phase 1 summary and the queue of Docs and
-  Sheets that takeout skipped. Then phase 2 exports that queue.
-- With `--non-interactive` (or when stdin is not a terminal) there are no prompts; the result is
-  printed as JSON on stdout and human-readable text goes to stderr, including a progress line at
-  most every 5 seconds (counts only, never names). The exit code is 1 when preflight fails,
-  takeout reported errors, a `--path` was not found or not fully downloaded, a shared item could
-  not be downloaded, a trash listing failed, or a Doc or Sheet failed to export.
-- A `takeout run` that fails (non-zero exit or a crash, usually the network) is run again
-  automatically; see [Large accounts and unstable networks](#large-accounts-and-unstable-networks).
-- An interactive run ends by printing the equivalent `--non-interactive` command line.
-
-## Only some folders (`--path`)
-
-```sh
-proton-drive-exporter --out ~/Exports/proton --path /my-files/Taxes --path '/devices/Laptop/Work'
-```
-
-- `--path <remote>` (repeatable) limits the whole run to the given Drive folders (or single files):
-  an absolute path below `/my-files`, `/devices/<device>` or `/shared-with-me/<item>`, as the
-  official CLI writes it. A `/` inside a name is written `\/`; a node UID may replace a folder name
-  below the section root. `.` and `..` are refused, trailing slashes are dropped, and a path inside
-  another given path is dropped too.
-- Phase 1 then does not run `takeout run` (it has no path option). For each path the tool resolves
-  it with `filesystem info` and lists its folders one at a time (the same pace as the dry run;
-  nothing is downloaded yet). The phase 1 panel then shows how many files and how many bytes will
-  be downloaded, and asks. After the confirmation it downloads each path with `proton-drive filesystem download -f skip -d merge` into the folder a full
-  export would use: `/my-files/Taxes` lands in `<out>/my-files/Taxes/`,
+- **Full export** (no `--path`): after "Start the takeout?", `proton-drive takeout run` for the
+  selected sections (`my-files`, `devices`, `photos`, `revisions`). The tool then reads the
+  takeout manifests, asks `filesystem info` about each skipped item to tell Docs from Sheets, and
+  writes `exporter-manifest.json` with the phase 2 queue.
+- **`--path`** (takeout has no path option): each path is resolved with `filesystem info` and
+  listed folder by folder at the dry-run pace; the panel shows how many files and bytes will be
+  downloaded and asks "Download these folders?". Then `filesystem download -f skip -d merge` puts
+  each path where a full export would: `/my-files/Taxes` in `<out>/my-files/Taxes/`,
   `/devices/Laptop/Work` in `<out>/devices/Laptop/Work/`, a shared item in
-  `<out>/shared-with-me/<name>/<name>/`. Docs and Sheets inside go to phase 2 and land next to
-  them. A Doc or Sheet given directly goes straight to phase 2.
-- Right after the download, every downloaded file's size on disk is compared with the size the
-  uploading app declared to Proton (one `stat` per file, nothing is read). A different size or a
-  missing file is a phase 1 error in the section manifest and the summary (exit code 1). The
-  listing also records each file's declared SHA-1 in the section manifest for `--verify`.
-- `<out>/<section>/manifest.json` is merged, not replaced: entries are keyed by ID, entries from
-  a full takeout or an earlier `--path` run are kept, and `scope` lists every path merged so far.
-  So you can run `--path` again (only missing files are fetched) or add more folders later, and
-  `--verify` checks them. `exporter-manifest.json` records the paths of the run in `scope`; its
-  phase 2 queue holds the Docs and Sheets of this run's paths only.
-- `--include` is ignored with `--path` (a warning names what was ignored), except `trash`: the
-  trash inventory still runs. Items shared with you are exported only through a
-  `/shared-with-me/...` path.
-- `--dry-run --path` lists only those folders; `--max-depth` counts from each path (the path itself
-  is depth 0). `--skip-docs`, `--limit` and `--uid` work as usual. `--only-docs --path` exports
-  only the queued Docs and Sheets inside the given folders (a path that uses a UID instead of a
-  name cannot be matched without the CLI and selects nothing). `--verify` always checks the whole
-  output folder.
-- The CLI would read `*`, `?`, `[` or `{` in the local folder as a pattern, so a path whose local
-  parent folder (or `--out`) contains one of them is not downloaded; give its parent with `--path`
-  instead.
+  `<out>/shared-with-me/<name>/<name>`. Each downloaded file's size is compared with the size the
+  uploader declared (one `stat`, nothing read); a mismatch or missing file is a phase 1 error.
+  `<out>/<section>/manifest.json` is merged by ID across runs (its `scope` lists every path so
+  far), so you can add folders later. A Doc or Sheet given directly goes straight to phase 2.
+- **Path rules:** `/` inside a name is written `\/`; a node UID may replace a name below the
+  section root; `.` and `..` are refused; trailing slashes and paths inside another given path
+  are dropped. `--include` is ignored with a warning, except `trash`; shared items need a
+  `/shared-with-me/...` path. A local target whose path contains `*`, `?`, `[` or `{` is not
+  downloaded (the CLI would read it as a pattern): give its parent with `--path`.
+  `--only-docs --path` exports only queued documents inside those folders (a path written with a
+  UID matches nothing there). `--verify` always checks the whole folder.
+- **Retries** (`--phase1-retries`, default 3): a `takeout run` or `--path` download that exits
+  with an error or cannot start is run again after 30 s, 2 min, then 5 min (5 min for any further
+  retry); each re-run resumes. A "not logged in" message stops at once without retrying. Every
+  run of the command is recorded in `exporter-manifest.json` (`phase1.attempts`). A failure that
+  never goes away costs about 7.5 minutes with the default.
+
+### Shared with you (`--include shared-with-me`)
+
+Off by default. Lists `/shared-with-me` and every shared folder, asks, then downloads each item
+with `filesystem download -f skip -d merge` into `<out>/shared-with-me/<name>/<name>` (no
+automatic retries), checks sizes as for `--path`, and writes `<out>/shared-with-me/manifest.json`
+with every item, its owner's e-mail and errors. The CLI finds a shared item by **name**: of two
+items with the same name only one is downloaded, the others are listed as "manual download
+needed". Shared Docs and Sheets are opened by ID in phase 2, which **shows you as present in the
+document to its owner and other viewers**, as in the web app.
+
+### Trash (`--include trash`)
+
+Off by default. Lists the top level of `/trash` and `/photos-trash` into
+`<out>/trash/inventory.json` and `<out>/photos-trash/inventory.json` (name, ID, type, media type,
+sizes, trash time where the CLI prints them). Nothing is downloaded or restored: restoring would
+change the account, and the CLI cannot download trashed items.
 
 ## Phase 2: Docs and Sheets
 
 ```sh
-proton-drive-exporter --out ~/Exports/proton --docs-formats docx,md --sheets-formats xlsx
-proton-drive-exporter --out ~/Exports/proton --skip-docs   # files only
-proton-drive-exporter --out ~/Exports/proton --only-docs   # Docs and Sheets only, later
+proton-drive-exporter --docs-formats docx,md --sheets-formats xlsx
+proton-drive-exporter --only-docs --uid '<volumeId>~<linkId>'   # one document from the queue
 ```
 
-- After phase 1 the tool asks "Export N Docs/Sheets through the web editor?" and then opens a
-  browser window (in the container that window lives in the viewer, which opens in a tab only when
-  you need to sign in; see [container.md](container.md#the-viewer)). Each document is opened in the real Proton editor
-  (`https://docs.proton.me/doc?type=doc|sheet&mode=open&volumeId=...&linkId=...`), and the tool
-  clicks the document title menu, **Download**, and the chosen format. Sheets are exported through
-  the spreadsheet editor's own **File** menu (**File**, **Download**, then the format). It clicks
-  only once the editor header is shown (Proton renders it after the document is decrypted) and the status area
-  says the document is end-to-end encrypted and in sync; an offline or sync-error state counts as a
-  failed attempt.
-- One tab, one document at a time, a random pause between documents (`--pace`, default 2-5 s,
-  never less than 1 s). A failed document is tried up to 3 times, waiting 30 s and then 2 minutes;
-  after the third failure it is recorded as failed and the tool waits 5 minutes before the next
-  one. After 3 failed documents in a row the tool stops: interactively it asks you to look at the
-  browser window first; with `--non-interactive` it exits with code 1.
-- Files land next to where the document lives in your Drive: `<out>/<section>/<path>/<name>.<ext>`.
-  An existing file is never overwritten; a clash gets `-1`, `-2` before the extension. Each export
-  gets `<file>.manifest.json` with the node IDs, kind, format, size, SHA-256, export time, editor
-  URL and tool version.
-- Re-running is safe: a document whose `.manifest.json` exists and whose file still has the
-  recorded SHA-256 is skipped without opening the browser.
-- A Doc or Sheet that changed in Proton after it was exported is exported again. The queue
-  carries each document's `modificationTime` (from the listing; after a full takeout from the
-  `filesystem info` call that also tells Docs and Sheets apart), and the sidecar records it as
-  `sourceModifiedAt` at export time. A document is skipped only when its file still matches the
-  SHA-256 and either the queue has no time for it, or the sidecar's `sourceModifiedAt` is not
-  older than the queue's time. Otherwise it is exported again: the earlier file and its sidecar
-  stay, the new one gets the next free suffix (`-1`, `-2`), and the summary counts it as
-  "re-exported (changed in Proton)". A changed time only triggers the export: when the new file has
-  the same content as the earlier one, compared while ignoring the export timestamps the editor
-  writes into every file (zip entry times, `docProps/core.xml`, `docProps/app.xml`), the new copy
-  is deleted at once (opening a Doc in the editor may move Proton's time), the earlier sidecar
-  takes the new time, and the summary counts it as "unchanged (content identical, time updated)",
-  so no duplicates accumulate. `--only-docs` uses the queue (and its times) from the last phase 1
-  or dry run, so run phase 1 again to notice later changes. Sidecars written by development builds
-  before 0.1.0 have no `sourceModifiedAt`: such a document is exported once more when its time is
-  known (and discarded again if the content is the same).
-- `exporter-manifest.json` is rewritten after every document (`phase2.status` `in-progress`), so it
-  always lists what is finished. Ctrl-C stops phase 2, records `aborted` ("interrupted by the
-  user") with the documents finished so far, and exits with code 130.
-- A document that opens behind a dialog (for example "is in trash") is skipped and a screenshot is
-  saved under `<out>/_errors/` (unless `--no-screenshots`).
-- `--only-docs` skips preflight and phase 1 and reads the queue from `<out>/exporter-manifest.json`,
-  or, when there is none yet, from the Docs and Sheets found by a dry run in `<out>/dry-run.json`.
-  `--skip-docs` stops after phase 1, without a browser.
-- The browser only reaches `proton.me` and its subdomains; every other request is blocked.
+- **Opening:** after "Export N Docs/Sheets through the web editor?", each document opens at
+  `https://docs.proton.me/doc?type=doc|sheet&mode=open&volumeId=...&linkId=...`. The tool waits
+  until the editor header shows (Proton renders it after decryption: the title dropdown for a
+  Doc, the title field for a Sheet), then up to 20 s for the status "end-to-end encrypted"
+  without a connecting or saving spinner; without that status it exports anyway, but a visible
+  offline or sync-error status is a failed attempt.
+- **Clicks:** Doc: title menu, **Download**, format. Sheet: the editor's own **File** menu,
+  **Download**, format (English menu names; a submenu that opens only on hover is hovered once).
+  Nothing else is clicked; no key is pressed; PDF is never chosen. A document behind a dialog
+  ("is in trash" or any other) is skipped.
+- **Pace and failures:** one tab, one document at a time, a random `--pace` pause between
+  documents that needed the browser. A failed document is tried up to 3 times, 30 s and then
+  2 min apart; after the third failure it is recorded as failed and the tool waits 5 minutes
+  before the next one. After 3 failed documents in a row an interactive run asks whether to
+  continue; a non-interactive run stops (exit code 1). A browser crash restarts the browser with
+  the same profile and counts as one attempt; two restarts in a row without a working attempt stop
+  phase 2 (`phase2.report.aborted`). Failed attempts and dialogs leave a screenshot in
+  `<out>/_errors/<uid>.png` unless `--no-screenshots`.
+- **Placement:** the file lands where the document lives in Drive,
+  `<out>/<section>/<path>/<name>.<ext>`, never overwriting: a clash gets `-1`, `-2`. Names are
+  made safe for any file system (the CLI's character rules, no leading or trailing spaces or dots,
+  `_` before Windows device names, cut so that file and sidecar name fit in 255 bytes; a name
+  differing only in case counts as taken). Each file gets `<file>.manifest.json` with node IDs,
+  kind, format, size, SHA-256, export time, editor URL, tool version, Proton's
+  `modificationTime` as `sourceModifiedAt` and a content fingerprint.
+- **Resume and re-export:** a document is skipped without the browser when a sidecar for it and
+  the format exists, its file still has the recorded size and SHA-256, and either the queue has no
+  `modificationTime` for it or the sidecar's `sourceModifiedAt` is not older. Otherwise it is
+  exported again beside the earlier file (next free suffix; counted as "re-exported (changed in
+  Proton)"). If the new file has the same content fingerprint as the earlier one, it is deleted
+  and the earlier sidecar takes the new time ("unchanged (content identical, time updated)"). The
+  fingerprint ignores export timestamps: for zip formats (docx, xlsx, odt) it is the list of
+  entry names, CRC-32s and sizes without `docProps/core.xml`, `docProps/app.xml` and `meta.xml`;
+  for other formats the SHA-256. `--only-docs` uses the queue and times of the last phase 1 or
+  dry run. Sidecars from builds before 0.1.0 lack `sourceModifiedAt`: such a document is exported
+  once more (and discarded again if unchanged).
+- **Checkpoints:** `exporter-manifest.json` is rewritten after every document
+  (`phase2.status` `in-progress`). Ctrl-C records `aborted` ("interrupted by the user") with the
+  finished documents and exits with code 130. `--only-docs` continues from there.
+- **Network:** the browser reaches only `proton.me` and its subdomains; every other page request
+  and WebSocket is aborted, and service workers are blocked.
 
-### A first small test
+### Signing in, headed and headless
 
-```sh
-# 1. A quick look without downloads, two folder levels deep:
-proton-drive-exporter --out ~/Exports/proton --dry-run --max-depth 2
-# 2. Export just the first two queued Docs or Sheets from that dry run:
-proton-drive-exporter --out ~/Exports/proton --only-docs --limit 2
-# ... or one particular document by its uid (from dry-run.json or exporter-manifest.json):
-proton-drive-exporter --out ~/Exports/proton --only-docs --uid '<volumeId>~<linkId>'
-```
+The tool never signs in for you. The browser keeps its own profile (mode 0700), by default
+`~/.local/share/proton-drive-exporter/browser-profile` on Linux (`$XDG_DATA_HOME` is respected;
+other systems use their data folder). When Proton shows a sign-in form, or the page stays on
+`account.proton.me` for 20 s (a short pass through it while a document opens is normal), the tool
+pauses: "Log in in the browser window, then press Enter". In the container the prompt names the
+viewer instead, and `./pde` opens it in a tab ([container.md](container.md#the-viewer)).
 
-`--limit <n>` exports only the first `n` queued documents and `--uid <uid>` (repeatable) only the
-given ones; the rest stay queued for a later run, and finished documents are skipped then.
+The browser is headed by default, because you sign in yourself and headless Chromium identifies
+itself as headless. Once the profile holds a session, `--headless` works; with `--headless` or
+`--non-interactive` a needed sign-in stops phase 2 and asks you to run once interactively.
+Leftover Chromium lock files from a killed run are removed before start, unless a browser still
+running on this machine holds them.
 
-### Logging in to the web editor, headed and headless
-
-The tool never logs in for you and never sees your password. The browser keeps its own profile,
-by default `~/.local/share/proton-drive-exporter/browser-profile` on Linux (`$XDG_DATA_HOME` is
-respected; other systems use their usual data folder), with mode 0700. If Proton shows its login
-page, the tool pauses with "Log in in the browser window, then press Enter": log in (including
-two-factor) in that window yourself, then press Enter. Proton's apps briefly pass through
-`account.proton.me` on their own (a spinner, no form) when a document opens; that is not a login,
-and the tool only asks when a sign-in form shows or the page stays there for 20 s.
-
-The browser runs headed (a real window) by default, because that login must be done by you and
-because headless Chromium identifies itself as headless. Once the profile holds a session,
-`--headless` works for later runs; with `--headless` or `--non-interactive` a needed login stops
-the run and tells you to run once interactively first. `--ephemeral-profile` uses a temporary
-profile instead (deleted at the end, so you log in every run). `--browser-channel chrome|msedge`
-drives an installed Chrome or Edge instead of Playwright's Chromium.
-
-In the container (`./pde`) the browser window is inside the container. Nothing pops up on your
-desktop unless Proton asks you to sign in: then a viewer tab opens by itself and the tool asks
-"Sign in in the tab that just opened (... if it did not), then press Enter". The viewer address is
-in the phase 2 panel if you want to watch the export at any time.
-
-A run that was killed hard can leave Chromium's lock files (`SingletonLock`, `SingletonCookie`,
-`SingletonSocket`) in the profile. The tool removes them before it starts the browser (this tool
-is the only user of its profile), except a lock held by a browser that is still running on this
-machine; then it says the profile is in use.
-
-### Logging out (`--logout-after`)
-
-Runs `proton-drive auth logout` at the end (removes the official CLI's session) and deletes the
-browser profile folder above (removes the Proton web session, cookies and cache of that profile).
-The summary prints what was removed.
-
-## Items shared with you (`--include shared-with-me`)
-
-Off by default. The tool lists `/shared-with-me` and every shared folder with the official CLI,
-then downloads each shared item with `proton-drive filesystem download -f skip -d merge` into
-`<out>/shared-with-me/<name>/` (existing files are skipped, folders merged, so a re-run only
-fetches what is missing). Shared Docs and Sheets go to phase 2 like your own.
-`<out>/shared-with-me/manifest.json` lists every item, the Docs and Sheets, errors, and the owner
-(e-mail) of each shared item.
-
-- After the download, the size of every downloaded file is checked against the size declared to
-  Proton, as for `--path`, and the declared SHA-1 is recorded in the manifest for `--verify`.
-- The official CLI finds a shared item by its **name**. If two items shared with you have the same
-  name, only the one the CLI resolves is downloaded; the others are listed as "manual download
-  needed" with their IDs in the manifest. A shared Doc or Sheet is not affected (phase 2 opens it
-  by its ID).
-- **Opening a shared Doc or Sheet in phase 2 shows you as present in the document to its owner
-  and other viewers**, exactly as when you open it in the web app.
-
-## Trash inventory (`--include trash`)
-
-Off by default. Lists the top level of `/trash` and `/photos-trash` and writes
-`<out>/trash/inventory.json` and `<out>/photos-trash/inventory.json` with each item's name, ID,
-type, media type, sizes and trash time where the CLI prints them. **Nothing in the trash is
-downloaded or restored**: restoring would change your account, and downloading trashed items is
-not possible with the official CLI.
+`--logout-after` runs `proton-drive auth logout` (removes the CLI session) and deletes the
+browser profile folder; the summary lists what was removed.
 
 ## Integrity
 
-Verification never slows the export down. During a run only free checks happen; hashing every byte
-is done offline, when you ask for it.
+During a run only free checks happen; hashing is offline and on request.
 
-**What Proton knows about each file.** For a regular file, Proton keeps what the app that uploaded
-it declared about the content: the size (`activeRevision.claimedSize`) and the SHA-1
-(`activeRevision.claimedDigests.sha1`). These values come from Proton, not from the official CLI,
-so comparing them with the file on disk checks the download independently of the CLI. The listing
-of a `--path` or shared-with-me run (and `--fetch-digests`, below) records them in the section
-manifest (`claimedSize`, `claimedSha1`, and `revisionUid` for the version they belong to). A file
-uploaded by an app that declared no SHA-1 has none; Proton Docs and Sheets have neither.
+- **What Proton knows:** for a regular file, the size and SHA-1 the uploading app declared
+  (`activeRevision.claimedSize`, `activeRevision.claimedDigests.sha1`). They come from Proton, not
+  from the CLI, so they check the download independently. Listings of `--path` and shared-with-me
+  runs record them in the section manifest (`claimedSize`, `claimedSha1`, `revisionUid`). Docs and
+  Sheets have neither; some apps declare no SHA-1.
+- **During the run:** `--path` and shared-with-me downloads are size-checked (above). The CLI
+  computes a SHA-1 itself but rejects a file only when Proton marked the digest verified
+  (`sha1Verified`), which was false for every file seen so far.
+- **`--verify`** (no network): files with a recorded SHA-1 are hashed (streamed) and compared;
+  files with only a size are compared by size; the rest are checked for existence. Docs and
+  Sheets are compared with the size and SHA-256 in their sidecar: this proves they did not change
+  since export, not that they match Proton (the editor converts on export). A file that changed
+  in Proton after export is counted, not compared. The summary gives ok / mismatch / missing per
+  check (`--verbose` lists files); the exit code is 1 on any problem or when nothing could be
+  checked.
+- **`--fetch-digests`:** takeout records no size and no digest, so `--verify` alone checks
+  takeout files for existence only. With `--fetch-digests` the tool first runs the preflight and
+  asks `filesystem info` (read-only, one at a time, 0.2 s apart, one CLI process; about 0.7 s per
+  file, 2 hours for 10 000 files) for each takeout file without a digest, and caches the answer in
+  `<out>/<section>/manifest.json` (`claimedDigestsFetchedAt`). Device backups are looked up as
+  `/devices/<device folder>/<id>`, photos as `/photos/<id>` (read from the CLI source, not yet
+  tried on real data).
+- **End of an export run:** `--verify-after` verifies without asking and adds `verify` to the JSON
+  result. Otherwise an interactive run that exported something explains what is proven and asks
+  "Verify the export now? ..." with a time estimate at 400 MiB/s (default No); with nothing to
+  hash it only says how to check later. Non-interactive runs never ask.
 
-**During the run (free):**
+## Output folder
 
-- `--path` and shared-with-me: right after each download, one `stat` per file against the
-  declared size. Mismatches and missing files are listed as phase 1 errors in the section manifest
-  and the summary.
-- The official CLI itself computes a SHA-1 after each download, but it only refuses the file when
-  Proton has verified the declared digest (`sha1Verified`), which was `false` for every file of
-  the test folder looked at so far. Otherwise a mismatch is not reported, which is why the offline
-  check below exists.
+| Path                                       | Written by                                                       |
+| ------------------------------------------ | ---------------------------------------------------------------- |
+| `<section>/...`                            | phase 1 (the official CLI): the files                            |
+| `<section>/manifest.json`, `manifest.json` | takeout run manifests; merged by `--path`; digests cached here   |
+| `<section>/.../<file>.manifest.json`       | takeout per-file manifests                                       |
+| `<section>/.../<doc>.<ext>`                | phase 2 exports, next to the files                               |
+| `<section>/.../<doc>.<ext>.manifest.json`  | phase 2 sidecars                                                 |
+| `exporter-manifest.json`                   | phase 1 result, phase 2 queue and result, checkpoints            |
+| `dry-run.json`                             | `--dry-run`; also a queue source for `--only-docs`               |
+| `shared-with-me/manifest.json`             | `--include shared-with-me`                                       |
+| `trash/inventory.json`, `photos-trash/...` | `--include trash`                                                |
+| `report.md`                                | every export run that reached phase 1 or 2, and every `--verify` |
+| `_errors/<uid>.png`                        | phase 2 error screenshots (mode 0600)                            |
 
-**`--verify` (offline, on demand):**
+`report.md` (mode 0600) is the receipt, rewritten each run: tool, CLI and SDK versions, scope;
+phase 1 counts and every error or skipped file with its reason; every exported, skipped,
+re-exported or failed Doc and Sheet; the verification if one ran; limitations (the editor's
+conversion loses headers, footers, footnotes, page breaks and similar; trash is inventoried only;
+duplicate shared names need a manual download); and how to continue.
 
-```sh
-proton-drive-exporter --out ~/Exports/proton --verify
-```
+## Non-interactive runs and exit codes
 
-- Files (phase 1) with a recorded SHA-1: the file is hashed (streamed, never read into memory at
-  once) and compared. A match proves that the bytes on disk are the bytes the uploading app
-  declared to Proton. Files with only a recorded size are compared by size; the rest are checked
-  for existence.
-- Docs and Sheets (phase 2): each export is compared with the size and SHA-256 in its
-  `.manifest.json`, recorded when it was downloaded. This proves the file has not changed since;
-  it cannot be compared with the original in Proton, because the editor converts the document
-  when it exports it.
-- The summary prints ok / mismatch / missing counts for each kind of check (`--verbose` lists the
-  affected files), and the exit code is 1 on any problem, including an empty folder.
-- A file that changed in Proton after it was exported is not compared (its recorded digest belongs
-  to the newer version); the summary counts them. Export it again to update it. `--path` downloads
-  skip existing files, so delete the old local copy first.
+With `--non-interactive`, or when stdin is not a terminal, there are no prompts (every question
+takes its default yes, the picker is skipped). The result is JSON on stdout; text goes to stderr,
+with a progress line at most every 5 s (counts only, never names). The exit code is 1 when the
+preflight fails, takeout reports errors, a `--path` is not found or not fully downloaded, a
+shared item is not downloaded, a trash listing fails, a Doc or Sheet fails, or a verification
+finds a problem; 130 after Ctrl-C.
 
-**Takeout files and `--fetch-digests`.** `takeout run` records no size and no digest (checked in
-the official CLI source, tag `cli/v0.9.0`: neither the per-file `<name>.manifest.json` nor the
-section manifest has one). Without help, `--verify` checks takeout files for existence only and
-says how many could get a full check. `--verify --fetch-digests` first asks the official CLI for
-the declared digest of each takeout file on disk that has none: one read-only
-`filesystem info` per file, one at a time with a 0.2 s pause, through one CLI process (about
-0.7 s per file, so about 2 hours for 10 000 files). The answers are cached in
-`<out>/<section>/manifest.json` (`claimedDigestsFetchedAt` marks a file as asked), so the next
-`--verify` needs no CLI for them. It runs the usual preflight first (checksum, login). Device
-backups are looked up as `/devices/<device folder>/<id>` and photos as `/photos/<id>`; these two
-are read from the CLI source and not yet tried against real data.
+## Large accounts: time and progress
 
-**At the end of an export run:**
+A run can stop at any point; the next one resumes (the CLI skips files already on disk; phase 2
+skips finished documents). Raise `--editor-timeout` and `--download-timeout` (for example to 600) for very large Docs or Sheets; a timeout is a failed attempt and retried.
 
-- `--verify-after` runs the same verification at the end of the run (with `--fetch-digests` if
-  given) and adds its report to the JSON on stdout as `verify`.
-- Otherwise, an interactive run that downloaded or exported something explains in two lines what
-  is and is not proven and asks: "Verify the export now? It hashes every downloaded file (N files,
-  about X MiB) and takes roughly Y seconds on an SSD; you can also run it later with --verify."
-  The default answer is No. The estimate assumes 400 MiB/s. When nothing could be hashed (a
-  takeout without fetched digests and no Docs or Sheets), it only says how to check later.
-  Non-interactive runs never ask.
-
-## The receipt (`report.md`)
-
-Every run that did phase 1 or phase 2, and every `--verify`, writes a human-readable receipt to
-`<out>/report.md` (mode 0600) and says where it is. It is rendered from the manifests:
-
-- the run: date, tool version, official CLI and SDK versions, scope or sections;
-- files: phase 1 status and counts per section, and every error and every file the official CLI
-  skipped, with its path and reason (your own data, next to the files themselves);
-- Docs and Sheets: every exported file with its format, every skipped one with the reason, every
-  failed one with the error, the ones re-exported because they changed in Proton, and how many
-  were not attempted;
-- the verification of this run, if one ran, with the two lines on what it proves and why Docs
-  and Sheets can only be compared with the checksum taken when they were saved;
-- limitations: Docs and Sheets are exported as the editor converts them (headers and footers,
-  footnotes, page breaks and similar are not preserved by Proton Docs); the trash is inventoried,
-  not downloaded; items shared with you whose names repeat need a manual download;
-- how to continue: the same command again, `--verify`, `--only-docs`, `--logout-after`.
-
-It is rewritten by each run, so it describes the latest one (a later export run without a
-verification has no verification section).
-
-## Large accounts and unstable networks
-
-An export of a large Drive can take many hours. Everything is built so that a run can stop at any
-point and the next run picks up where it ended.
-
-**What resumes, and how**
-
-- Files (phase 1): the official CLI skips files that are already in the output folder, both in
-  `takeout run` and in `filesystem download -f skip -d merge` (`--path`, shared items). Running
-  the same command again only fetches what is missing.
-- Docs and Sheets (phase 2): each export has a `<file>.manifest.json` sidecar with its SHA-256. A
-  later run skips a document whose sidecar exists and whose file still matches, without opening
-  the browser; a changed or missing file is exported again, and so is a document that changed in
-  Proton since its export ([Phase 2](#phase-2-docs-and-sheets)).
-- Checkpoints: `exporter-manifest.json` is written after phase 1 and rewritten after every
-  document in phase 2 (`phase2.status` `in-progress`), so after a crash or Ctrl-C it lists what
-  is finished. `--only-docs` continues phase 2 from it without running phase 1 again.
-
-**Automatic retries in phase 1 (`--phase1-retries <n>`, default 3)**
-
-When `takeout run` or a `filesystem download` of a `--path` exits with an error or cannot be
-started, the tool says why and runs the same command again after 30 s, then 2 minutes, then 5
-minutes (5 minutes for any further retry), up to `n` times. Network problems and timeouts are the
-usual cause, and each re-run resumes. If the CLI's output says it is not logged in, the tool stops
-at once and tells you to run `proton-drive auth login`; it does not retry. Every run of these
-commands is recorded with its exit code and times in `exporter-manifest.json`
-(`phase1.attempts`). `--phase1-retries 0` turns retries off. A command that keeps failing for a
-reason that does not go away (for example one file the CLI cannot download) costs about 7.5
-minutes of waiting with the default before the run goes on and reports the errors.
-
-**Phase 2: browser crashes and slow documents**
-
-- If the browser closes or crashes during a document ("Target page, context or browser has been
-  closed", "browser has disconnected"), the tool restarts it with the same profile (no new login)
-  and continues with the same document; that counts as one of its 3 attempts. After two restarts
-  in a row without a working attempt in between, phase 2 stops with a clear reason
-  (`phase2.report.aborted`); run again with `--only-docs` later. `phase2.report.browserRelaunches`
-  counts the restarts.
-- `--editor-timeout <seconds>` (default 120, minimum 30, maximum 3600) is how long a document may
-  take to open and decrypt in the editor; `--download-timeout <seconds>` (same limits) is how long
-  the editor may take to produce the file after the format was chosen. Raise both for very large
-  documents (long Docs with many images, big Sheets), for example `--editor-timeout 600
---download-timeout 600`; a timeout counts as a failed attempt and is retried as usual.
-- File names are adjusted for any file system: the official CLI's rules (`/`, `\`, `<>:"|?*` and
-  control characters become `_`), no leading or trailing spaces or dots, a `_` before Windows
-  device names (CON, NUL, COM1 ...), no doubled extension (`Report.docx` stays `Report.docx`), and
-  names cut between characters so that the file and its `.manifest.json` fit in 255 bytes; a name
-  that differs only in letter case from an existing file counts as taken (`-1`).
-
-**How long it takes (estimates)**
-
-- Listing (dry run, `--path`, shared items, kind checks): about 5 s to start the CLI, then about
-  1 s per folder (measured: 17 calls on a 16-folder test folder in 17 s, against 97 s with one
-  CLI start per call).
-- Phase 1 downloads: limited by your connection and Proton; see the progress line below.
-- Phase 2: each document is opened in the editor and downloaded, plus the `--pace` pause (2-5 s by
-  default). Not measured systematically; plan for roughly 10 to 30 s per document, more for very
-  large ones. 1000 Docs and Sheets are therefore an evening to a night.
-
-## Progress and estimates
-
-Every estimate comes from data the tool already has; no extra CLI calls are made for it. Progress
-lines contain counts, sizes and times only, never names, IDs or paths.
-
-- **Listing** (dry run, `--path`, shared-with-me): folders listed, folders found but not listed
-  yet, files and bytes so far, Docs and Sheets found, elapsed time, and the time left as pending
-  folders × the average time per listed folder. Both are written "at least": the pending folders'
-  own subfolders are not known until they are listed.
-- **Downloads** (`takeout run`, `--path`): every 2 s the tool adds up the size of the files in the
-  folders being downloaded into and shows "X of Y on disk (Z %)", the throughput over the last
-  30 s and the time left. For takeout the total is unknown, so only the bytes so far and the
-  throughput are shown. Files that were already there count as on disk. Above 50 000 files the
-  measurement is given up and the CLI's own progress text is shown instead.
-- **Phase 2**: after two documents, the time left as the average time per finished document ×
-  the documents left.
-- Non-interactive runs print the same numbers in the progress line on stderr, at most every 5 s.
+- **Listing:** about 5 s to start the CLI, then about 1 s per folder (measured: 17 calls in 17 s
+  through the shell, 97 s with one CLI start per call). Progress shows folders listed and pending,
+  files, bytes, Docs and Sheets, elapsed time and an "at least" estimate.
+- **Downloads:** every 2 s the size on disk of what is being downloaded is summed (`--path`: the
+  listed files; takeout: everything below the section folders): "X of Y on disk (Z %)" with the
+  throughput over 30 s and the time left (takeout shows bytes and throughput only, its total is
+  unknown). Above 50 000 files the CLI's own progress text is shown instead.
+- **Phase 2:** roughly 10 to 30 s per document plus the pause (not measured systematically), so
+  1000 documents take an evening to a night; after two documents the time left is estimated.
 
 ## Data at rest
 
-- Exported files are plaintext. Export to an encrypted destination (LUKS, an encrypted home
-  directory, gocryptfs) and delete exports you no longer need.
-- Error screenshots can show document content. They are stored under `<out>/_errors/` (mode
-  0600); `--no-screenshots` disables them.
-- The browser profile holds your Proton web session (mode 0700); `--logout-after` deletes it.
-- `--verbose` logging includes document names, IDs and local paths. Default logging does not.
+Exported files are plaintext: use an encrypted destination (LUKS, encrypted home, gocryptfs). The
+browser profile holds your Proton web session (mode 0700); `--logout-after` deletes it. Error
+screenshots can show document content. `--verbose` logs include document names, IDs and paths;
+default logs do not.
 
-## Proton's SDK guidelines
-
-Proton asks personal projects that call the Drive API to identify themselves with an
-`x-pm-appversion` header. This tool does not call the API itself, so it sends no such header; the
-official CLI and web app identify themselves as usual.
-
-## All options
-
-| Option                                         | Meaning                                                                                                        |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--out <dir>`                                  | output folder (default `./proton-drive-export`; `/data/export` in the container)                               |
-| `--include <section>`                          | repeatable: `my-files`, `devices`, `photos`, `revisions`, `shared-with-me`, `trash` (default the first three)  |
-| `--path <remote>`                              | repeatable: only these Drive folders, e.g. `/my-files/Taxes`; `--include` then ignored except `trash`          |
-| `--docs-formats <list>`                        | Docs formats: `docx`, `odt`, `html`, `txt`, `md` (default `docx`)                                              |
-| `--sheets-formats <list>`                      | Sheets formats: `xlsx`, `csv`, `tsv` (default `xlsx`)                                                          |
-| `--pace <min>-<max>`                           | random pause between documents in seconds, minimum 1 (default `2-5`)                                           |
-| `--headless`                                   | no browser window (needs a profile that is already logged in)                                                  |
-| `--browser-channel <chromium\|chrome\|msedge>` | browser to drive (default Playwright's Chromium)                                                               |
-| `--logout-after`                               | `proton-drive auth logout` and delete the browser profile at the end                                           |
-| `--ephemeral-profile`                          | temporary browser profile, deleted at the end                                                                  |
-| `--dry-run`                                    | count files, Docs and Sheets without downloading or opening a browser                                          |
-| `--max-depth <n>`                              | dry run: stop descending below depth `n`                                                                       |
-| `--only-docs`                                  | phase 2 only, from `exporter-manifest.json` or `dry-run.json`                                                  |
-| `--limit <n>`                                  | phase 2: only the first `n` queued documents                                                                   |
-| `--uid <uid>`                                  | phase 2: only this document, repeatable                                                                        |
-| `--skip-docs`                                  | phase 1 only, no browser                                                                                       |
-| `--phase1-retries <n>`                         | re-run a failed takeout or folder download up to `n` times, after 30 s, 2 min, 5 min (default 3, 0 = off)      |
-| `--editor-timeout <seconds>`                   | phase 2: time a document may take to open in the editor (default 120, minimum 30)                              |
-| `--download-timeout <seconds>`                 | phase 2: time the editor may take to produce the download (default 120, minimum 30)                            |
-| `--verify`                                     | check an existing export on disk, no network (see [Integrity](#integrity))                                     |
-| `--verify-after`                               | run the same check at the end of an export run, without asking                                                 |
-| `--fetch-digests`                              | with `--verify`/`--verify-after`: fetch the declared SHA-1 of takeout files first (read-only, ~0.7 s per file) |
-| `--non-interactive`                            | never prompt; JSON result on stdout                                                                            |
-| `--cli-path <path>`                            | path to the official `proton-drive` binary                                                                     |
-| `--allow-unverified-cli`                       | run a `proton-drive` binary whose checksum is not pinned                                                       |
-| `--no-screenshots`                             | no error screenshots                                                                                           |
-| `--verbose`                                    | debug logging (includes document names, IDs and local paths)                                                   |
+Proton asks personal projects that call the Drive API to send an `x-pm-appversion` header. This
+tool never calls the API itself; the official CLI and web app identify themselves as usual.

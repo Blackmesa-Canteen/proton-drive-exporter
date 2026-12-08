@@ -58,7 +58,7 @@ Facts live in `docs/facts.md`; rules in `AGENTS.md`.
   was downloaded, no credentials involved; the created profile directory was deleted (confirmed
   absent). Fix accepted: vitest sets PLAYWRIGHT_BROWSERS_PATH to a non-existent folder so unit
   tests can never launch a browser, and the test is stubbed.
-- Everything about the real editor remains UNVERIFIED (section 3). Next: first headed export of
+- Everything about the real editor remains UNVERIFIED (facts.md, "Unknowns"). Next: first headed export of
   one real Doc and one real Sheet with the owner present, then tick or fix.
 
 2026-12-08, M3 hardening (reviewed and accepted 2026-12-08: all five checks re-run by the maintainer; paths.ts, shared download argv, verify.ts and the redacted real fixtures read; grep confirms no names or emails in fixtures)
@@ -66,11 +66,11 @@ Facts live in `docs/facts.md`; rules in `AGENTS.md`.
   `--max-depth`, equivalent non-interactive command at the end of an interactive run,
   shared-with-me enumeration/download/manifest, trash inventory, `--verify`, `--limit`, `--uid`,
   `--only-docs` from `dry-run.json`, schemas tightened to the verified node shape.
-- Verified with real read-only calls: only what section 3b lists. The shared-with-me download,
+- Verified with real read-only calls: only what the M3 section of facts.md lists. The shared-with-me download,
   the trash inventory on a non-empty trash, `--verify` on a real takeout and every phase 2 path
   were tested only with stubbed CLIs and fixtures.
 - Deviation from the brief: shared roots are not "always addressed by UID" (0.9.0 resolves the
-  root segment by name, see 3b); duplicate names fall back to PLAN 3.1b "manual download needed".
+  root segment by name, see the M3 section of facts.md); duplicate names fall back to PLAN 3.1b "manual download needed".
 
 2026-12-08, container (not yet reviewed)
 - Added: `Containerfile` (node:22-bookworm-slim pinned by index digest; build stage compiles and
@@ -105,7 +105,7 @@ Facts live in `docs/facts.md`; rules in `AGENTS.md`.
   (`loginFormSelector`, unverified against the real page), otherwise after `loginGraceMs` (20 s)
   on a login URL; an SSO hop through account.proton.me is waited out, also after readiness.
   `readyTimeoutMs` 60 s -> 120 s. Mock: `/doc?redirect=bounce|stuck`, `hopafter=<ms>`.
-- Readiness uses Proton's own signals (section 1): after the header, wait for
+- Readiness uses Proton's own signals (facts.md, "Verified facts"): after the header, wait for
   `changes-info-e2e-encrypted` without connecting/saving spinners (`syncTimeoutMs` 20 s, then go
   on); offline or sync error is a retryable failure at once; `settleMs` 1.5 s -> 0.3 s. Status
   test ids are observed only and never clickable (unit test).

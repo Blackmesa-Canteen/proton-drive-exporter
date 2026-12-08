@@ -1,7 +1,5 @@
 # Contributing
 
-Thanks for your interest. Please read this before opening a pull request.
-
 ## The one rule: no write operations, ever
 
 This tool is read-only toward the Proton account. Pull requests that add, enable or prepare any
@@ -46,10 +44,10 @@ opening `docs.proton.me`.
 
 `pnpm test:e2e` needs Playwright's Chromium once: `pnpm exec playwright install chromium`
 (about 150 MB). Without it the suite is skipped with a message. The mock page in
-`test/e2e-mock/page/` mirrors the Docs host UI test ids; keep it in step with
-`src/docsExport/selectors.ts`. Browser code in `src/docsExport/` may only navigate and click
-through `clickAllowed()`; ESLint rejects keyboard input, typing, script injection and cookie
-access there.
+`test/e2e-mock/page/` mirrors the Docs host UI test ids and the Sheets File menu; keep it in step
+with `src/docsExport/selectors.ts`. Browser code in `src/docsExport/` may only navigate, and click
+or hover through `clickAllowed()`, `clickAllowedByName()` and `hoverAllowedByName()`; ESLint
+rejects keyboard input, typing, script injection and cookie access there.
 
 ## Dependencies
 
@@ -91,6 +89,5 @@ By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## AI agents
 
-If you work with an AI coding agent, point it at `AGENTS.md` first. It holds the read-only
-rules, the map of upstream Proton source files to read when the web UI changes, and the
-verification every change must report.
+Point an AI coding agent at `AGENTS.md` first: the read-only rules, the map of upstream Proton
+source files to read when the web UI changes, and the verification every change must report.

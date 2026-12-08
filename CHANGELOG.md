@@ -71,7 +71,7 @@ Nothing yet.
 - Phase 2 test helpers: `--limit <n>`, `--uid <uid>` (repeatable), and `--only-docs` reading the
   queue from `dry-run.json` when there is no `exporter-manifest.json`.
 - Redacted real-shape fixtures of the official CLI 0.9.0 output in `test/fixtures/real/`.
-- Container image (`Containerfile`): Node 22, the tool, Playwright's Chromium and the official
+- Container image (`Containerfile`): Node 26, the tool, Playwright's Chromium and the official
   `proton-drive` CLI (SHA-512 checked against `cli-checksums.json` at build time). The entrypoint
   sets up a `pass` session store on first use, runs `proton-drive auth login` when the CLI is not
   signed in, and starts a virtual display with a noVNC web viewer on 127.0.0.1:6080 only for runs
