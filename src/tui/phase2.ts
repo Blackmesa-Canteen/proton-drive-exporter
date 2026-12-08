@@ -20,8 +20,22 @@ export function formatDocumentProgress(
   return `${prefix}: skipped (${reason})`;
 }
 
+/**
+ * Where the user can see the browser window when it is not on their own screen. The container
+ * entrypoint sets `PDE_BROWSER_HINT` to the viewer address and password; a native run has none.
+ */
+export function browserWindowHint(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const hint = env.PDE_BROWSER_HINT?.trim();
+  return hint !== undefined && hint.length > 0 ? hint : undefined;
+}
+
 /** Shown before phase 2 asks the user to log in (interactive, headed only). */
-export const LOGIN_PROMPT = 'Log in in the browser window, then press Enter';
+export function loginPrompt(env: NodeJS.ProcessEnv = process.env): string {
+  const hint = browserWindowHint(env);
+  return hint === undefined
+    ? 'Log in in the browser window, then press Enter'
+    : `Log in in the browser window at ${hint}, then press Enter`;
+}
 
 /** Why phase 2 cannot continue without a person at a visible browser window. */
 export const LOGIN_NEEDS_HEADED_MESSAGE =

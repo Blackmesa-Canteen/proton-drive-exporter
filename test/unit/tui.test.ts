@@ -9,6 +9,7 @@ import {
   getSymbols,
   supportsUnicode,
 } from '../../src/tui/symbols.js';
+import { browserWindowHint, loginPrompt } from '../../src/tui/phase2.js';
 import { formatWelcome } from '../../src/tui/welcome.js';
 
 describe('isInteractive', () => {
@@ -43,6 +44,17 @@ describe('welcome', () => {
     expect(text.split('\n')).toHaveLength(1);
     expect(text).toContain('Read-only export');
     expect(text).not.toMatch(/never|terms|2\.10/i);
+  });
+});
+
+describe('login prompt', () => {
+  it('names the viewer address when the container provides one', () => {
+    expect(loginPrompt({})).toBe('Log in in the browser window, then press Enter');
+    expect(browserWindowHint({ PDE_BROWSER_HINT: '  ' })).toBeUndefined();
+    const env = { PDE_BROWSER_HINT: 'http://127.0.0.1:6080/vnc.html (password: abc)' };
+    expect(loginPrompt(env)).toBe(
+      'Log in in the browser window at http://127.0.0.1:6080/vnc.html (password: abc), then press Enter',
+    );
   });
 });
 

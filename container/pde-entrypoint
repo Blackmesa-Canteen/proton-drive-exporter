@@ -128,8 +128,9 @@ start_viewer() {
   PIDS+=("$!")
   wait_for 'the browser viewer (noVNC)' 15 curl -fsS -o /dev/null "http://127.0.0.1:$VIEWER_PORT/vnc.html"
   # stderr, so that stdout stays clean JSON with --non-interactive.
-  printf '\nBrowser window: open http://127.0.0.1:%s/vnc.html?autoconnect=1 (password: %s)\n\n' \
-    "$VIEWER_PORT" "$password" >&2
+  # The tool repeats this in its own prompts (PDE_BROWSER_HINT), so it is not only printed once.
+  export PDE_BROWSER_HINT="http://127.0.0.1:${VIEWER_PORT}/vnc.html?autoconnect=1 (password: ${password})"
+  printf '\nBrowser window: open %s\n\n' "$PDE_BROWSER_HINT" >&2
 }
 
 # has_flag <flag...> -- <args...>: true if any arg equals one of the flags.

@@ -66,7 +66,8 @@ import { equivalentCommand } from './tui/command.js';
 import { isInteractive } from './tui/interactive.js';
 import {
   LOGIN_NEEDS_HEADED_MESSAGE,
-  LOGIN_PROMPT,
+  browserWindowHint,
+  loginPrompt,
   Phase2Tally,
   formatDocumentProgress,
 } from './tui/phase2.js';
@@ -597,6 +598,7 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
     `Sheets formats  ${config.sheetsFormats.join(', ')}`,
     `Pause           ${config.pace.minSeconds}-${config.pace.maxSeconds} s between documents`,
     `Browser profile ${config.ephemeralProfile ? 'temporary (removed at the end)' : defaultProfileDir()}`,
+    ...(browserWindowHint() !== undefined ? [`Browser window  ${browserWindowHint()}`] : []),
     '',
     'One document at a time. The browser only opens each document and clicks its Download menu;',
     'it never types. If Proton asks you to log in, do it in the browser window yourself.',
@@ -642,7 +644,7 @@ async function docsStage(ctx: Ctx, manifest: ExporterManifest): Promise<Exporter
           throw new LoginRequiredError(LOGIN_NEEDS_HEADED_MESSAGE);
         }
         progress.pause();
-        const loggedIn = await ui.confirm(LOGIN_PROMPT, 'Continue', 'Stop');
+        const loggedIn = await ui.confirm(loginPrompt(), 'Continue', 'Stop');
         progress.resume();
         if (!loggedIn) throw new LoginRequiredError('Login cancelled; phase 2 stopped.');
       },
