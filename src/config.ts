@@ -45,6 +45,19 @@ export const DEFAULT_PACE: Pace = { minSeconds: 2, maxSeconds: 5 };
 
 export const DEFAULT_OUT_DIR = 'proton-drive-export';
 
+/** `--phase1-retries`: re-runs of a failed `takeout run` / scoped `filesystem download`. */
+export const DEFAULT_PHASE1_RETRIES = 3;
+export const MAX_PHASE1_RETRIES = 10;
+
+/**
+ * `--editor-timeout` (editor ready) and `--download-timeout` (download event) in seconds. The
+ * floor keeps a typo from failing every document; the ceiling is one hour per step.
+ */
+export const DEFAULT_EDITOR_TIMEOUT_SECONDS = 120;
+export const DEFAULT_DOWNLOAD_TIMEOUT_SECONDS = 120;
+export const TIMEOUT_FLOOR_SECONDS = 30;
+export const TIMEOUT_MAX_SECONDS = 3600;
+
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
 }
@@ -94,6 +107,12 @@ export const ExportConfigSchema = z.strictObject({
   allowUnverifiedCli: z.boolean(),
   screenshots: z.boolean(),
   verbose: z.boolean(),
+  /** Phase 1: re-runs of a failed `takeout run` or scoped `filesystem download` (0: none). */
+  phase1Retries: z.number().int().min(0).max(MAX_PHASE1_RETRIES),
+  /** Phase 2: seconds until the editor must be ready (`readyTimeoutMs`). */
+  editorTimeoutSeconds: z.number().int().min(TIMEOUT_FLOOR_SECONDS).max(TIMEOUT_MAX_SECONDS),
+  /** Phase 2: seconds until the download must start after the format click. */
+  downloadTimeoutSeconds: z.number().int().min(TIMEOUT_FLOOR_SECONDS).max(TIMEOUT_MAX_SECONDS),
 });
 export type ExportConfig = z.infer<typeof ExportConfigSchema>;
 
@@ -184,6 +203,37 @@ export function parseLimit(value: string): number {
   }
   return Number(value);
 }
+
+/** Parses `--phase1-retries <n>`: a whole number from 0 to `MAX_PHASE1_RETRIES`. */
+export function parsePhase1Retries(value: string): number {
+  if (!/^\s*\d+\s*$/.test(value) || Number(value) > MAX_PHASE1_RETRIES) {
+    throw new ConfigError(
+      `invalid --phase1-retries "${value}": expected a whole number from 0 to ${MAX_PHASE1_RETRIES}`,
+    );
+  }
+  return Number(value);
+}
+
+/** Parser for a timeout flag in whole seconds, from `TIMEOUT_FLOOR_SECONDS` to the maximum. */
+export function timeoutSecondsParser(flag: string): (value: string) => number {
+  return (value) => {
+    const seconds = Number(value);
+    if (
+      !/^\s*\d+\s*$/.test(value) ||
+      seconds < TIMEOUT_FLOOR_SECONDS ||
+      seconds > TIMEOUT_MAX_SECONDS
+    ) {
+      throw new ConfigError(
+        `invalid ${flag} "${value}": expected whole seconds from ${TIMEOUT_FLOOR_SECONDS} to ` +
+          `${TIMEOUT_MAX_SECONDS}`,
+      );
+    }
+    return seconds;
+  };
+}
+
+export const parseEditorTimeout = timeoutSecondsParser('--editor-timeout');
+export const parseDownloadTimeout = timeoutSecondsParser('--download-timeout');
 
 /** Validates one `--uid` value (`<volumeId>~<linkId>`, as in exporter-manifest.json). */
 export function parseUid(value: string): string {
@@ -291,6 +341,9 @@ export interface RawCliOptions {
   allowUnverifiedCli?: boolean;
   screenshots?: boolean;
   verbose?: boolean;
+  phase1Retries?: number;
+  editorTimeout?: number;
+  downloadTimeout?: number;
 }
 
 function dedupe<T>(items: readonly T[]): T[] {
@@ -324,6 +377,9 @@ export function resolveConfig(raw: RawCliOptions, cwd: string = process.cwd()): 
     allowUnverifiedCli: raw.allowUnverifiedCli ?? false,
     screenshots: raw.screenshots ?? true,
     verbose: raw.verbose ?? false,
+    phase1Retries: raw.phase1Retries ?? DEFAULT_PHASE1_RETRIES,
+    editorTimeoutSeconds: raw.editorTimeout ?? DEFAULT_EDITOR_TIMEOUT_SECONDS,
+    downloadTimeoutSeconds: raw.downloadTimeout ?? DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
   };
   if (candidate.onlyDocs && candidate.skipDocs) {
     throw new ConfigError('--only-docs and --skip-docs cannot be combined');

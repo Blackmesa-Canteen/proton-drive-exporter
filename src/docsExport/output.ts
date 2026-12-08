@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, link, lstat, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
 
+import { cliLocalSegment } from '../protonCli/paths.js';
 import type { QueuedDocument } from '../takeout/docsQueue.js';
 import { writeJsonAtomic } from '../util/fs.js';
 import type { EditorKind, ExportFormat } from './selectors.js';
@@ -14,6 +15,10 @@ export const SIDECAR_SUFFIX = '.manifest.json';
 export const ERRORS_DIR = '_errors';
 /** Highest `-<n>` suffix tried before giving up on a free name. */
 export const MAX_COLLISION_SUFFIX = 999;
+/** Longest file name most file systems accept (ext4, btrfs, APFS, NTFS: 255 bytes or units). */
+export const MAX_NAME_BYTES = 255;
+/** Name used when nothing usable is left of a document's name. */
+export const FALLBACK_NAME = 'Untitled';
 
 export class UnsafePathError extends Error {
   override readonly name = 'UnsafePathError';
@@ -38,11 +43,13 @@ export const SidecarSchema = z.object({
 });
 export type Sidecar = z.infer<typeof SidecarSchema>;
 
+/**
+ * `/`-separated segments of a queue path. Refuses `..` and control characters, so a manifest
+ * entry can never point outside the output folder. A backslash is a character of a name, not a
+ * separator (the official CLI turns it into `_`, see `cliLocalSegment`).
+ */
 function safeSegments(value: string, label: string): string[] {
-  const segments = value
-    .replace(/\\/g, '/')
-    .split('/')
-    .filter((segment) => segment.length > 0 && segment !== '.');
+  const segments = value.split('/').filter((segment) => segment.length > 0 && segment !== '.');
   for (const segment of segments) {
     // eslint-disable-next-line no-control-regex
     if (segment === '..' || /[\u0000-\u001f]/.test(segment)) {
@@ -52,22 +59,88 @@ function safeSegments(value: string, label: string): string[] {
   return segments;
 }
 
+/** CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an extension (case-insensitive). */
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+/** User-perceived characters (grapheme clusters) when `Intl.Segmenter` exists, else code points. */
+function graphemes(text: string): string[] {
+  if (typeof Intl.Segmenter === 'function') {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    return Array.from(segmenter.segment(text), (part) => part.segment);
+  }
+  return Array.from(text);
+}
+
+/** The longest prefix of `text` of at most `maxBytes` UTF-8 bytes, cut between graphemes. Pure. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (utf8Bytes(text) <= maxBytes) return text;
+  let result = '';
+  let bytes = 0;
+  for (const part of graphemes(text)) {
+    const size = utf8Bytes(part);
+    if (bytes + size > maxBytes) break;
+    result += part;
+    bytes += size;
+  }
+  return result;
+}
+
+const EDGE_SPACES_AND_DOTS = /^[\s.]+|[\s.]+$/gu;
+
 /**
- * `<outDir>/<sectionPath>/<relativePath>.<ext>` without collision handling. Refuses `..` and
- * control characters, so a manifest entry can never point outside the output folder.
+ * The base name (without the export extension) of a Doc/Sheet export, from the last segment of
+ * its queue path. Pure.
+ * - the official CLI's local-name rules (`cliLocalSegment`: `/`, `\`, `<>:"|?*` and control
+ *   characters become `_`), and no leading or trailing spaces or dots;
+ * - a name that already ends with `.<ext>` does not get it twice;
+ * - Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9, also with an extension) get a `_`
+ *   in front;
+ * - capped so that `<base>-999.<ext>.manifest.json` (the longest name this tool writes for it,
+ *   sidecar and collision suffix included) fits in `MAX_NAME_BYTES` bytes of UTF-8, cut between
+ *   graphemes;
+ * - never empty: `FALLBACK_NAME` when nothing is left.
+ * Folder segments are not changed beyond `cliLocalSegment`: they must match the folders the
+ * official CLI created for the downloaded files around the document.
+ */
+export function exportBaseName(name: string, ext: string): string {
+  const trimmed = name.replace(EDGE_SPACES_AND_DOTS, '');
+  // Trimmed first: `cliLocalSegment` would turn an empty name into `_`.
+  let base = trimmed.length === 0 ? '' : cliLocalSegment(trimmed).replace(EDGE_SPACES_AND_DOTS, '');
+  const suffix = `.${ext}`;
+  if (base.toLowerCase().endsWith(suffix.toLowerCase()) && base.length > suffix.length) {
+    base = base.slice(0, -suffix.length).replace(EDGE_SPACES_AND_DOTS, '');
+  }
+  if (base.length === 0) base = FALLBACK_NAME;
+  if (WINDOWS_RESERVED.test(base)) base = `_${base}`;
+  const reserved = utf8Bytes(`-${MAX_COLLISION_SUFFIX}${suffix}${SIDECAR_SUFFIX}`);
+  base = truncateUtf8(base, MAX_NAME_BYTES - reserved).replace(/[\s.]+$/u, '');
+  return base.length === 0 ? FALLBACK_NAME : base;
+}
+
+/**
+ * `<outDir>/<sectionPath>/<folders>/<base>.<ext>` without collision handling: every folder
+ * segment through `cliLocalSegment` (where the official CLI put the files around it), the last
+ * one through `exportBaseName`. Refuses `..` and control characters, so a manifest entry can
+ * never point outside the output folder.
  */
 export function baseTargetPath(
   outDir: string,
   doc: Pick<QueuedDocument, 'sectionPath' | 'relativePath'>,
   format: ExportFormat,
 ): string {
-  const section = safeSegments(doc.sectionPath, 'section path');
+  const section = safeSegments(doc.sectionPath, 'section path').map(cliLocalSegment);
   const relative = safeSegments(doc.relativePath, 'document path');
   if (section.length === 0 || relative.length === 0) {
     throw new UnsafePathError('document path is empty');
   }
-  const target = path.join(outDir, ...section, ...relative);
-  return `${target}.${formatExtension(format)}`;
+  const ext = formatExtension(format);
+  const folders = relative.slice(0, -1).map(cliLocalSegment);
+  const name = exportBaseName(relative[relative.length - 1] as string, ext);
+  return `${path.join(outDir, ...section, ...folders, name)}.${ext}`;
 }
 
 /** `name.docx` → `name-<n>.docx`; n = 0 returns the path unchanged. */
@@ -86,9 +159,33 @@ async function exists(file: string): Promise<boolean> {
     await lstat(file);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw error;
   }
+}
+
+function foldName(name: string): string {
+  return name.normalize('NFC').toLowerCase();
+}
+
+/**
+ * True when `file` exists, or a name in its folder differs from it only by case (or Unicode
+ * normalisation). On a case-insensitive file system (macOS, Windows, some mounts) such a name
+ * IS the same file, so it counts as taken.
+ */
+export async function existsAnyCase(file: string): Promise<boolean> {
+  if (await exists(file)) return true;
+  let names: string[];
+  try {
+    names = await readdir(path.dirname(file));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+  const wanted = foldName(path.basename(file));
+  return names.some((name) => foldName(name) === wanted);
 }
 
 /** Candidates in order: `name.ext`, `name-1.ext`, `name-2.ext`, ... */
@@ -96,10 +193,15 @@ export function* targetCandidates(base: string): Generator<string> {
   for (let n = 0; n <= MAX_COLLISION_SUFFIX; n += 1) yield withSuffix(base, n);
 }
 
-/** First candidate where neither the file nor its sidecar exists. Never overwrites. */
+/**
+ * First candidate where neither the file nor its sidecar exists, in any letter case. Never
+ * overwrites.
+ */
 export async function freeTargetPath(base: string): Promise<string> {
   for (const candidate of targetCandidates(base)) {
-    if (!(await exists(candidate)) && !(await exists(sidecarPath(candidate)))) return candidate;
+    if (!(await existsAnyCase(candidate)) && !(await existsAnyCase(sidecarPath(candidate)))) {
+      return candidate;
+    }
   }
   throw new UnsafePathError(`no free file name after ${MAX_COLLISION_SUFFIX} attempts`);
 }
@@ -138,7 +240,11 @@ export async function findExistingExport(
     const sidecarFile = sidecarPath(candidate);
     const fileExists = await exists(candidate);
     const sidecarExists = await exists(sidecarFile);
-    if (!fileExists && !sidecarExists) return null;
+    if (!fileExists && !sidecarExists) {
+      // A case variant took this slot (case-insensitive placement went on to the next suffix).
+      if (!(await existsAnyCase(candidate)) && !(await existsAnyCase(sidecarFile))) return null;
+      continue;
+    }
     if (!fileExists || !sidecarExists) continue;
     const sidecar = await readSidecar(sidecarFile);
     if (sidecar?.uid !== doc.uid || sidecar.format !== format) continue;
@@ -178,7 +284,7 @@ export async function placeFile(temp: string, base: string): Promise<string> {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'EEXIST') continue;
       if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') {
-        if (await exists(target)) continue;
+        if (await existsAnyCase(target)) continue;
         await rename(temp, target);
         return target;
       }

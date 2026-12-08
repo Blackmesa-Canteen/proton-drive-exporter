@@ -7,9 +7,12 @@ import {
   SECTIONS,
   SHEETS_FORMATS,
   parseDocsFormats,
+  parseDownloadTimeout,
+  parseEditorTimeout,
   parseLimit,
   parseMaxDepth,
   parsePace,
+  parsePhase1Retries,
   parseScopePath,
   parseSections,
   parseSheetsFormats,
@@ -124,6 +127,22 @@ export function createProgram(onRun: RunHandler = runExport): Command {
       'check an existing export on disk: SHA-256 of Docs/Sheets, presence of files (no network)',
     )
     .option('--skip-docs', 'phase 1 only: do not export Docs and Sheets (no browser)')
+    .option(
+      '--phase1-retries <n>',
+      'phase 1: re-run a failed takeout or folder download up to n times, after 30 s, 2 min, ' +
+        '5 min (it resumes; default: 3, 0 turns retries off)',
+      asArgParser(parsePhase1Retries),
+    )
+    .option(
+      '--editor-timeout <seconds>',
+      'phase 2: how long a document may take to open in the editor (default: 120, minimum 30)',
+      asArgParser(parseEditorTimeout),
+    )
+    .option(
+      '--download-timeout <seconds>',
+      'phase 2: how long the editor may take to produce the download (default: 120, minimum 30)',
+      asArgParser(parseDownloadTimeout),
+    )
     .option('--non-interactive', 'never prompt; every answer must come from flags')
     .option('--cli-path <path>', 'path to the official proton-drive binary (default: PATH)')
     .option('--allow-unverified-cli', 'run a proton-drive binary whose checksum is not pinned')

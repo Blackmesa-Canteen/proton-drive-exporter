@@ -28,13 +28,23 @@ export interface BrowserSession {
   profile: BrowserProfile;
   /** Requests aborted by the origin allowlist so far. */
   readonly blockedRequests: number;
+  /** True when the browser or its context closed without `close()`/`detach()` (crash, kill). */
+  readonly disconnected: boolean;
+  /** Closes the browser and disposes the profile (a temporary profile is deleted). */
   close(): Promise<void>;
+  /**
+   * Closes the browser but keeps the profile, for a relaunch with `reuseProfile` after a crash.
+   * The caller then owns the profile and must dispose of it (the relaunched session does).
+   */
+  detach(): Promise<BrowserProfile>;
 }
 
 export interface BrowserSessionOptions {
   /** Hosts (and their subdomains) the page may reach. Default: proton.me. */
   allowedHosts?: readonly string[];
   profile?: ProfileOptions;
+  /** Relaunch with this profile (from `detach()`) instead of resolving one. */
+  reuseProfile?: BrowserProfile;
   logger?: Logger;
 }
 
@@ -110,7 +120,7 @@ export function launchErrorMessage(channel: ExportConfig['browserChannel'], deta
 export const openBrowserSession: OpenBrowserSession = async (config, options = {}) => {
   const allowedHosts = options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS;
   const logger = options.logger;
-  const profile = await resolveProfile(config, options.profile);
+  const profile = options.reuseProfile ?? (await resolveProfile(config, options.profile));
 
   try {
     const removed = await clearStaleProfileLocks(profile.dir);
@@ -175,11 +185,20 @@ export const openBrowserSession: OpenBrowserSession = async (config, options = {
   });
 
   let closed = false;
+  let disconnected = false;
+  context.on('close', () => {
+    if (closed) return;
+    disconnected = true;
+    logger?.debug('the browser closed unexpectedly');
+  });
   return {
     page,
     profile,
     get blockedRequests() {
       return blocked;
+    },
+    get disconnected() {
+      return disconnected;
     },
     async close() {
       if (closed) return;
@@ -189,6 +208,16 @@ export const openBrowserSession: OpenBrowserSession = async (config, options = {
       } finally {
         await profile.dispose();
       }
+    },
+    async detach() {
+      if (!closed) {
+        closed = true;
+        // After a crash the context may already be gone: closing again must not fail the relaunch.
+        await context.close().catch((error: unknown) => {
+          logger?.debug({ error: String(error) }, 'closing the disconnected browser failed');
+        });
+      }
+      return profile;
     },
   };
 };

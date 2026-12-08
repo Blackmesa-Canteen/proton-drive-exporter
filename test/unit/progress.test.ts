@@ -39,7 +39,7 @@ describe('progress lines', () => {
     expect(formatWalkProgress({ listCalls: 12, files: 3, docs: 2, sheets: 3 }, 72_000)).toBe(
       'Listing your Drive: 12 folders listed, 5 Docs/Sheets found, 1 min 12 s elapsed',
     );
-    expect(DRY_RUN_PACE_NOTE).toMatch(/one folder per proton-drive call.*about 5 s/);
+    expect(DRY_RUN_PACE_NOTE).toMatch(/one folder per proton-drive call.*about 1 s/);
     expect(DRY_RUN_PACE_NOTE).toContain('--max-depth');
   });
 
@@ -107,6 +107,22 @@ describe('equivalentCommand', () => {
         "--limit 2 --uid 'v~l1' --uid 'v~l2' --cli-path /opt/pd/proton-drive " +
         '--allow-unverified-cli --no-screenshots --logout-after --verbose --non-interactive',
     );
+  });
+
+  it('spells out the resilience flags when they differ from the defaults', () => {
+    expect(
+      equivalentCommand(
+        resolveConfig({ out: '/x', phase1Retries: 0, editorTimeout: 600, downloadTimeout: 300 }),
+      ),
+    ).toBe(
+      'proton-drive-exporter --out /x --phase1-retries 0 --editor-timeout 600 ' +
+        '--download-timeout 300 --non-interactive',
+    );
+    expect(
+      equivalentCommand(
+        resolveConfig({ out: '/x', phase1Retries: 3, editorTimeout: 120, downloadTimeout: 120 }),
+      ),
+    ).toBe('proton-drive-exporter --out /x --non-interactive');
   });
 
   it('dry run with --max-depth, and --verify', () => {

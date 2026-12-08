@@ -7,9 +7,14 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  FALLBACK_NAME,
+  MAX_NAME_BYTES,
   SidecarSchema,
   UnsafePathError,
   baseTargetPath,
+  existsAnyCase,
+  exportBaseName,
+  truncateUtf8,
   buildSidecar,
   errorScreenshotPath,
   findExistingExport,
@@ -100,6 +105,87 @@ describe('target path', () => {
     expect(await freeTargetPath(base)).toBe(path.join(tmp, 'a-1.docx'));
     await writeFile(sidecarPath(path.join(tmp, 'a-1.docx')), '{}');
     expect(await freeTargetPath(base)).toBe(path.join(tmp, 'a-2.docx'));
+  });
+});
+
+describe('file names (long, odd, reserved, case)', () => {
+  const bytes = (text: string) => Buffer.byteLength(text, 'utf8');
+  /** The longest name written for a base: collision suffix -999 plus the sidecar suffix. */
+  const longest = (base: string, ext: string) => `${base}-999.${ext}.manifest.json`;
+
+  it('caps a 300-byte CJK name so the file and its sidecar fit in 255 bytes', () => {
+    const name = '会議'.repeat(50); // 100 characters, 300 bytes of UTF-8
+    expect(bytes(name)).toBe(300);
+    const base = exportBaseName(name, 'docx');
+    expect(base).toBe('会議'.repeat(38) + '会'); // 77 characters, 231 bytes
+    expect(bytes(longest(base, 'docx'))).toBeLessThanOrEqual(MAX_NAME_BYTES);
+    const target = baseTargetPath('/out', { sectionPath: 'my-files', relativePath: name }, 'docx');
+    expect(bytes(`${path.basename(withSuffix(target, 999))}.manifest.json`)).toBeLessThanOrEqual(
+      MAX_NAME_BYTES,
+    );
+  });
+
+  it('cuts between graphemes: an emoji with a skin tone at the cut is dropped whole', () => {
+    // 226 + 8 bytes > 232 (255 - "-999.docx.manifest.json"); cutting by code point would keep
+    // the thumbs-up and drop only its skin-tone modifier.
+    const name = `${'a'.repeat(226)}👍🏽 tail`;
+    expect(exportBaseName(name, 'docx')).toBe('a'.repeat(226));
+    expect(truncateUtf8('ab👨‍👩‍👧', 10)).toBe('ab');
+    expect(truncateUtf8('short', 10)).toBe('short');
+  });
+
+  it('never produces an empty or dot-only name', () => {
+    for (const name of ['...', ' . .. ', '   ', '.']) {
+      expect(exportBaseName(name, 'docx')).toBe(FALLBACK_NAME);
+    }
+    expect(exportBaseName('  .hidden notes. ', 'docx')).toBe('hidden notes');
+    // A cut that ends on spaces or dots is trimmed again.
+    expect(exportBaseName(`${'a'.repeat(231)} .xyz`, 'docx')).toBe('a'.repeat(231));
+  });
+
+  it('prefixes Windows device names, with or without an extension', () => {
+    expect(exportBaseName('CON', 'docx')).toBe('_CON');
+    expect(exportBaseName('nul.txt', 'docx')).toBe('_nul.txt');
+    expect(exportBaseName('com1', 'xlsx')).toBe('_com1');
+    expect(exportBaseName('LPT9', 'md')).toBe('_LPT9');
+    expect(exportBaseName('CONSOLE', 'docx')).toBe('CONSOLE');
+    expect(exportBaseName('lpt0', 'docx')).toBe('lpt0');
+  });
+
+  it('applies the official CLI local-name rules: / and \\ become _, not folders', () => {
+    expect(exportBaseName('a/b', 'docx')).toBe('a_b');
+    expect(exportBaseName('a\\b: "c"?', 'docx')).toBe('a_b_ _c__');
+    expect(
+      baseTargetPath(
+        '/out',
+        { sectionPath: 'my-files', relativePath: 'Folder\\Sub/Name\\x' },
+        'docx',
+      ),
+    ).toBe(path.join('/out', 'my-files', 'Folder_Sub', 'Name_x.docx'));
+  });
+
+  it('a name that already ends with the extension does not get it twice', () => {
+    expect(exportBaseName('Report.docx', 'docx')).toBe('Report');
+    expect(exportBaseName('Report.DOCX', 'docx')).toBe('Report');
+    expect(exportBaseName('Report.docx', 'md')).toBe('Report.docx');
+    expect(
+      baseTargetPath('/out', { sectionPath: 'my-files', relativePath: 'A/Budget.xlsx' }, 'xlsx'),
+    ).toBe(path.join('/out', 'my-files', 'A', 'Budget.xlsx'));
+  });
+
+  it('a name differing only by case counts as taken (case-insensitive file systems)', async () => {
+    const folder = path.join(tmp, 'my-files', 'Notes');
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'meeting NOTES.docx'), 'uploaded by takeout');
+    const base = baseTargetPath(tmp, DOC, 'docx');
+    expect(await existsAnyCase(base)).toBe(true);
+    expect(await existsAnyCase(path.join(folder, 'other.docx'))).toBe(false);
+    expect(await existsAnyCase(path.join(tmp, 'missing', 'x.docx'))).toBe(false);
+    const free = await freeTargetPath(base);
+    expect(free).toBe(path.join(folder, 'Meeting notes-1.docx'));
+    // Resume looks past the case variant to the suffixed export.
+    await exportFile(free, 'exported');
+    expect((await findExistingExport(tmp, DOC, 'docx'))?.file).toBe(free);
   });
 });
 

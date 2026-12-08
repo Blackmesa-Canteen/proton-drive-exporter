@@ -9,7 +9,10 @@ import {
   dedupeScopePaths,
   ignoredIncludes,
   parseDocsFormats,
+  parseDownloadTimeout,
+  parseEditorTimeout,
   parsePace,
+  parsePhase1Retries,
   parseScopePath,
   parseSections,
   parseSheetsFormats,
@@ -90,6 +93,9 @@ describe('resolveConfig', () => {
       allowUnverifiedCli: false,
       screenshots: true,
       verbose: false,
+      phase1Retries: 3,
+      editorTimeoutSeconds: 120,
+      downloadTimeoutSeconds: 120,
     } satisfies ExportConfig);
     expect(DEFAULT_PACE).toEqual({ minSeconds: 2, maxSeconds: 5 });
   });
@@ -160,6 +166,12 @@ describe('command line', () => {
       '--allow-unverified-cli',
       '--no-screenshots',
       '--verbose',
+      '--phase1-retries',
+      '0',
+      '--editor-timeout',
+      '600',
+      '--download-timeout',
+      '30',
     ]);
     expect(config).toEqual({
       outDir: '/tmp/export',
@@ -184,6 +196,9 @@ describe('command line', () => {
       allowUnverifiedCli: true,
       screenshots: false,
       verbose: true,
+      phase1Retries: 0,
+      editorTimeoutSeconds: 600,
+      downloadTimeoutSeconds: 30,
     } satisfies ExportConfig);
   });
 
@@ -347,10 +362,48 @@ describe('--path', () => {
   });
 });
 
+describe('resilience settings', () => {
+  it('--phase1-retries: whole numbers from 0 to 10', () => {
+    expect(parsePhase1Retries('0')).toBe(0);
+    expect(parsePhase1Retries(' 3 ')).toBe(3);
+    expect(parsePhase1Retries('10')).toBe(10);
+    for (const bad of ['11', '-1', '1.5', 'abc', '']) {
+      expect(() => parsePhase1Retries(bad)).toThrow(ConfigError);
+    }
+  });
+
+  it('--editor-timeout and --download-timeout: whole seconds, floor 30, at most 3600', () => {
+    expect(parseEditorTimeout('30')).toBe(30);
+    expect(parseEditorTimeout('900')).toBe(900);
+    expect(parseDownloadTimeout('3600')).toBe(3600);
+    for (const bad of ['29', '0', '3601', '45.5', 'ten', '']) {
+      expect(() => parseEditorTimeout(bad)).toThrow(ConfigError);
+      expect(() => parseDownloadTimeout(bad)).toThrow(/--download-timeout/);
+    }
+  });
+
+  it('the schema enforces the floors even when the flag parsers are bypassed', () => {
+    expect(() => resolveConfig({ editorTimeout: 5 })).toThrow(ConfigError);
+    expect(() => resolveConfig({ downloadTimeout: 29 })).toThrow(ConfigError);
+    expect(() => resolveConfig({ phase1Retries: 11 })).toThrow(ConfigError);
+    expect(resolveConfig({ phase1Retries: 0, editorTimeout: 30 }, '/x')).toMatchObject({
+      phase1Retries: 0,
+      editorTimeoutSeconds: 30,
+      downloadTimeoutSeconds: 120,
+    });
+  });
+
+  it('the flags reject values below the floor on the command line', async () => {
+    await expect(parseArgs(['--editor-timeout', '10'])).rejects.toThrow();
+    await expect(parseArgs(['--phase1-retries', 'x'])).rejects.toThrow();
+  });
+});
+
 describe('formatConfig', () => {
   it('renders one aligned line per setting', () => {
     const text = formatConfig(resolveConfig({}, '/home/user'));
-    expect(text.split('\n')).toContain('pace                2-5 s');
-    expect(text.split('\n')).toContain('include             my-files, devices, photos');
+    // The longest key (downloadTimeoutSeconds, 22 characters) sets the column width.
+    expect(text.split('\n')).toContain(`${'pace'.padEnd(22)}  2-5 s`);
+    expect(text.split('\n')).toContain(`${'include'.padEnd(22)}  my-files, devices, photos`);
   });
 });

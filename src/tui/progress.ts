@@ -56,8 +56,9 @@ export function formatWalkProgress(progress: Readonly<WalkProgress>, elapsedMs: 
 
 /** Shown before the dry run: why it is slow. */
 export const DRY_RUN_PACE_NOTE =
-  'The dry run lists one folder per proton-drive call. Each call takes about 5 s, mostly the ' +
-  "official CLI's start-up, so a large Drive takes a while. Nothing is downloaded. " +
+  'The dry run lists one folder per proton-drive call, one at a time. It keeps one official ' +
+  'CLI process open, so after a start of about 5 s each folder takes about 1 s (about 5 s ' +
+  "if the CLI's shell mode is unavailable). Nothing is downloaded. " +
   'Use --max-depth <n> to stop at a given folder depth.';
 
 export interface Phase2Counts {

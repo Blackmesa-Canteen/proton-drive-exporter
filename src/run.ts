@@ -23,6 +23,7 @@ import {
   type PreflightReport,
   type RunProtonCli,
 } from './preflight/index.js';
+import { ProtonCliSession, createSessionRunner, type OpenCliShell } from './protonCli/session.js';
 import { runProtonCli } from './protonCli/spawn.js';
 import {
   DRY_RUN_FILE,
@@ -31,6 +32,7 @@ import {
   phase2StatusOf,
   readQueueSource,
   withMoreQueued,
+  withPhase1Attempts,
   withPhase2,
   withScopedPhase1,
   writeExporterManifest,
@@ -63,6 +65,7 @@ import {
   enumerateScope,
   enumerateSharedWithMe,
   filterQueueByScope,
+  formatRetryNotice,
   inventoryTrash,
   pacedLister,
   readSectionManifests,
@@ -78,7 +81,9 @@ import {
   writeScopedManifests,
   writeSharedManifest,
   type DryRunReport,
+  type Phase1Attempt,
   type QueuedDocument,
+  type RetryInfo,
 } from './takeout/index.js';
 import { equivalentCommand } from './tui/command.js';
 import { isInteractive } from './tui/interactive.js';
@@ -308,6 +313,11 @@ export interface RunDeps {
   runDocsExport?: RunDocsExport;
   /** `--logout-after` profile removal; returns the removed path or null. */
   removeProfile?: () => Promise<string | null>;
+  /**
+   * Starts the official CLI's shell for the listing stages (src/protonCli/session.ts). Default:
+   * the real shell, unless `run` is injected (tests), then none; null turns it off.
+   */
+  openCliShell?: OpenCliShell | null;
 }
 
 interface Ctx {
@@ -318,10 +328,84 @@ interface Ctx {
   logger: Logger;
   now: () => Date;
   clock: () => number;
+  /** The CLI shell is not tried again once it failed in this run; the warning shows once. */
+  cliShell: { disabled: boolean; warned: boolean };
 }
 
 function sleepOpt(deps: RunDeps): { sleep?: Sleep } {
   return deps.sleep !== undefined ? { sleep: deps.sleep } : {};
+}
+
+/**
+ * Runs `work` with a runner that sends `filesystem list|info` through one official CLI process
+ * (its shell mode, src/protonCli/session.ts) instead of one process per call, and closes that
+ * process afterwards, so it never runs next to a download. If the shell does not start or
+ * misbehaves, the runner falls back to one process per call by itself; the user is told once,
+ * after `work` (and its spinner) ended.
+ */
+async function withListingRunner<T>(ctx: Ctx, work: (run: RunProtonCli) => Promise<T>): Promise<T> {
+  const { deps, logger } = ctx;
+  const open: OpenCliShell | null =
+    deps.openCliShell !== undefined
+      ? deps.openCliShell
+      : deps.run === undefined
+        ? (binary) => ProtonCliSession.start(binary, { logger })
+        : null;
+  if (open === null || ctx.cliShell.disabled) return work(ctx.run);
+  const runner = createSessionRunner({ fallback: ctx.run, open, logger });
+  try {
+    return await work(runner.run);
+  } finally {
+    await runner.close();
+    logger.debug({ shellCommands: runner.shellCommands }, 'CLI shell closed');
+    if (runner.fallbackReason !== null) {
+      ctx.cliShell.disabled = true;
+      if (!ctx.cliShell.warned) {
+        ctx.cliShell.warned = true;
+        ctx.ui.warn(
+          `The official CLI's shell mode did not work (${runner.fallbackReason}). Listing went ` +
+            'on with one proton-drive start per folder, which is slower (about 5 s each).',
+        );
+      }
+    }
+  }
+}
+
+/** Retry notices: on the status line (interactive) or as a line on stderr. */
+function retryNotifier(ctx: Ctx, update: (message: string) => void): (info: RetryInfo) => void {
+  return (info) => {
+    const message = formatRetryNotice(info);
+    ctx.logger.debug({ command: info.command, attempt: info.attempt }, 'phase 1 retry');
+    if (ctx.ui.interactive) update(message);
+    else ctx.ui.warn(message);
+  };
+}
+
+/** Phase 1 retry options for `runTakeout` / `downloadScope`. */
+function retryOptions(ctx: Ctx, attempts: Phase1Attempt[], update: (message: string) => void) {
+  return {
+    retries: ctx.config.phase1Retries,
+    attempts,
+    onRetry: retryNotifier(ctx, update),
+    now: ctx.now,
+    ...sleepOpt(ctx.deps),
+  };
+}
+
+/** The CLI lost its login during phase 1: stop with the login instruction, no retry. */
+function abortNotLoggedIn(ctx: Ctx, error: NotLoggedInError): never {
+  ctx.ui.fail(error.message);
+  throw new RunAbortedError(error.message);
+}
+
+/** Summary line when phase 1 needed more than one run of a command. */
+function retriedLine(attempts: readonly Phase1Attempt[]): string[] {
+  const failedRuns = attempts.filter((attempt) => attempt.outcome !== 'succeeded').length;
+  if (failedRuns === 0) return [];
+  return [
+    `${failedRuns} run${failedRuns === 1 ? '' : 's'} of the official CLI failed and ` +
+      `${failedRuns === 1 ? 'was' : 'were'} retried or gave up (phase1.attempts in the manifest)`,
+  ];
 }
 
 async function preflightStage(ctx: Ctx) {
@@ -364,44 +448,46 @@ async function writeDryRunFile(
 }
 
 async function dryRunStage(ctx: Ctx, binary: string): Promise<void> {
-  const { config, ui, run, deps } = ctx;
+  const { config, ui, deps } = ctx;
   ui.info(DRY_RUN_PACE_NOTE);
   const started = ctx.clock();
   const scoped = config.paths.length > 0;
-  const report = await ui.task(
-    scoped
-      ? 'Listing the folders given with --path, one at a time (no downloads)'
-      : 'Listing your Drive, one folder at a time (no downloads)',
-    async (update) => {
-      let last: WalkProgress = { listCalls: 0, files: 0, docs: 0, sheets: 0 };
-      const render = () => update(formatWalkProgress(last, ctx.clock() - started));
-      const stopTicker = startTicker(render);
-      const maxDepth = config.maxDepth !== undefined ? { maxDepth: config.maxDepth } : {};
-      const onProgress = (progress: WalkProgress) => {
-        last = progress;
-        render();
-      };
-      try {
-        if (scoped) {
-          return await scopedDryRun(config.paths, config.include, {
-            list: createCliLister(binary, run),
-            resolveNode: createCliNodeResolver(binary, run),
+  const report = await withListingRunner(ctx, (run) =>
+    ui.task(
+      scoped
+        ? 'Listing the folders given with --path, one at a time (no downloads)'
+        : 'Listing your Drive, one folder at a time (no downloads)',
+      async (update) => {
+        let last: WalkProgress = { listCalls: 0, files: 0, docs: 0, sheets: 0 };
+        const render = () => update(formatWalkProgress(last, ctx.clock() - started));
+        const stopTicker = startTicker(render);
+        const maxDepth = config.maxDepth !== undefined ? { maxDepth: config.maxDepth } : {};
+        const onProgress = (progress: WalkProgress) => {
+          last = progress;
+          render();
+        };
+        try {
+          if (scoped) {
+            return await scopedDryRun(config.paths, config.include, {
+              list: createCliLister(binary, run),
+              resolveNode: createCliNodeResolver(binary, run),
+              ...sleepOpt(deps),
+              ...maxDepth,
+              onListed: onProgress,
+            });
+          }
+          return await walkDrive(config.include, createCliLister(binary, run), {
             ...sleepOpt(deps),
             ...maxDepth,
-            onListed: onProgress,
+            resolveUid: createCliUidResolver(binary, run),
+            onProgress,
           });
+        } finally {
+          stopTicker();
+          render();
         }
-        return await walkDrive(config.include, createCliLister(binary, run), {
-          ...sleepOpt(deps),
-          ...maxDepth,
-          resolveUid: createCliUidResolver(binary, run),
-          onProgress,
-        });
-      } finally {
-        stopTicker();
-        render();
-      }
-    },
+      },
+    ),
   );
   const symbols = getSymbols();
   try {
@@ -468,32 +554,44 @@ async function takeoutStage(
   }
 
   await mkdir(config.outDir, { recursive: true, mode: 0o700 });
-  const takeout = await ui.task('Phase 1: proton-drive takeout run', (update) =>
-    runTakeout(binary, config.outDir, sections, {
-      run,
-      onProgress: ui.interactive
-        ? (chunk) => {
-            const line = progressLine(chunk);
-            if (line !== undefined) update(line);
-          }
-        : (chunk) => process.stderr.write(chunk),
-    }),
-  );
+  const attempts: Phase1Attempt[] = [];
+  let takeout;
+  try {
+    takeout = await ui.task('Phase 1: proton-drive takeout run', (update) =>
+      runTakeout(binary, config.outDir, sections, {
+        run,
+        retry: retryOptions(ctx, attempts, update),
+        onProgress: ui.interactive
+          ? (chunk) => {
+              const line = progressLine(chunk);
+              if (line !== undefined) update(line);
+            }
+          : (chunk) => process.stderr.write(chunk),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof NotLoggedInError) abortNotLoggedIn(ctx, error);
+    throw error;
+  }
 
   const sectionManifests = await readSectionManifests(config.outDir, takeout.runManifest);
-  const docsQueue = await ui.task(
-    'Checking which skipped items are Docs and which are Sheets',
-    () =>
+  const docsQueue = await withListingRunner(ctx, (listRun) =>
+    ui.task('Checking which skipped items are Docs and which are Sheets', () =>
       collectDocsQueue(sectionManifests.sections, {
-        resolveKind: createInfoKindResolver(binary, run),
+        resolveKind: createInfoKindResolver(binary, listRun),
         ...sleepOpt(deps),
       }),
+    ),
   );
 
-  const manifest = buildExporterManifest({ ...base, takeout, sectionManifests, docsQueue });
+  const manifest = withPhase1Attempts(
+    buildExporterManifest({ ...base, takeout, sectionManifests, docsQueue }),
+    attempts,
+  );
   const file = await writeExporterManifest(config.outDir, manifest);
   ui.summary('Phase 1 summary', [
     ...formatPhase1Summary(manifest, getSymbols(), config.verbose),
+    ...retriedLine(attempts),
     `Manifest: ${file}`,
   ]);
   if (manifest.phase1?.status !== 'completed') process.exitCode = 1;
@@ -530,17 +628,16 @@ async function scopedStage(
   const startedAt = ctx.now();
   const started = ctx.clock();
   const found = { files: 0, docs: 0, sheets: 0 };
-  const enumeration = await ui.task(
-    'Phase 1: listing the selected folders (nothing downloaded yet)',
-    async (update) => {
+  const enumeration = await withListingRunner(ctx, (listRun) =>
+    ui.task('Phase 1: listing the selected folders (nothing downloaded yet)', async (update) => {
       let listCalls = 0;
       const render = () =>
         update(formatWalkProgress({ listCalls, ...found }, ctx.clock() - started));
       const stopTicker = startTicker(render);
       try {
         return await enumerateScope(config.paths, {
-          list: createCliLister(binary, run),
-          resolveNode: createCliNodeResolver(binary, run),
+          list: createCliLister(binary, listRun),
+          resolveNode: createCliNodeResolver(binary, listRun),
           found,
           ...sleepOpt(deps),
           onListed: (progress) => {
@@ -552,21 +649,28 @@ async function scopedStage(
         stopTicker();
         render();
       }
-    },
+    }),
   );
+  const attempts: Phase1Attempt[] = [];
   if (downloadableTargets(enumeration).length > 0) {
-    await ui.task('Phase 1: proton-drive filesystem download', (update) =>
-      downloadScope(binary, config.outDir, enumeration, {
-        run,
-        onTarget: (index, total) => update(`Folder ${index + 1}/${total}: downloading`),
-        onStderr: ui.interactive
-          ? (chunk) => {
-              const line = progressLine(chunk);
-              if (line !== undefined) update(line);
-            }
-          : (chunk) => process.stderr.write(chunk),
-      }),
-    );
+    try {
+      await ui.task('Phase 1: proton-drive filesystem download', (update) =>
+        downloadScope(binary, config.outDir, enumeration, {
+          run,
+          retry: retryOptions(ctx, attempts, update),
+          onTarget: (index, total) => update(`Folder ${index + 1}/${total}: downloading`),
+          onStderr: ui.interactive
+            ? (chunk) => {
+                const line = progressLine(chunk);
+                if (line !== undefined) update(line);
+              }
+            : (chunk) => process.stderr.write(chunk),
+        }),
+      );
+    } catch (error) {
+      if (error instanceof NotLoggedInError) abortNotLoggedIn(ctx, error);
+      throw error;
+    }
   }
   const manifests = await writeScopedManifests(config.outDir, enumeration, ctx.now());
   for (const failure of manifests.failed) {
@@ -582,7 +686,7 @@ async function scopedStage(
     sectionManifests: null,
     docsQueue: { queue: enumeration.queue, invalid: [] },
   });
-  const manifest = withScopedPhase1(base, {
+  const scopedManifest = withScopedPhase1(base, {
     scope: config.paths,
     startedAt,
     finishedAt: ctx.now(),
@@ -590,12 +694,14 @@ async function scopedStage(
     complete: scopeComplete(enumeration) && manifests.failed.length === 0,
     sections: scopedSectionCounts(enumeration),
   });
+  const manifest = withPhase1Attempts(scopedManifest, attempts);
   const file = await writeExporterManifest(config.outDir, manifest);
   const symbols = getSymbols();
   ui.summary('Phase 1 summary', [
     ...formatScopeTargets(enumeration.targets, symbols),
     '',
     ...formatPhase1Summary(manifest, symbols, config.verbose),
+    ...retriedLine(attempts),
     ...manifests.written.map((written) => `Section manifest: ${path.join(config.outDir, written)}`),
     `Manifest: ${file}`,
   ]);
@@ -610,12 +716,11 @@ async function sharedStage(
   manifest: ExporterManifest,
 ): Promise<ExporterManifest> {
   const { config, ui, run, deps } = ctx;
-  const lister = pacedLister(createCliLister(binary, run), sleepOpt(deps));
   const started = ctx.clock();
   const found = { files: 0, docs: 0, sheets: 0 };
-  const enumeration = await ui.task(
-    'Shared with you: listing (nothing downloaded yet)',
-    async (update) => {
+  const enumeration = await withListingRunner(ctx, (listRun) => {
+    const lister = pacedLister(createCliLister(binary, listRun), sleepOpt(deps));
+    return ui.task('Shared with you: listing (nothing downloaded yet)', async (update) => {
       const render = () =>
         update(formatWalkProgress({ listCalls: lister.calls, ...found }, ctx.clock() - started));
       const stopTicker = startTicker(render);
@@ -628,15 +733,15 @@ async function sharedStage(
               render();
             }
           },
-          resolveUid: createCliUidResolver(binary, run),
+          resolveUid: createCliUidResolver(binary, listRun),
           found,
         });
       } finally {
         stopTicker();
         render();
       }
-    },
-  );
+    });
+  });
 
   const downloadable = enumeration.roots.filter(
     (root) => root.download.status === 'pending' && enumeration.remotePaths.has(root.uid),
@@ -677,12 +782,13 @@ async function trashStage(
   binary: string,
   manifest: ExporterManifest,
 ): Promise<ExporterManifest> {
-  const { config, ui, run, deps } = ctx;
-  const lister = pacedLister(createCliLister(binary, run), sleepOpt(deps));
-  const inventories = await ui.task(
-    'Trash: listing /trash and /photos-trash (inventory only)',
-    () => inventoryTrash(lister.list, config.outDir, ctx.now()),
-  );
+  const { config, ui, deps } = ctx;
+  const inventories = await withListingRunner(ctx, (listRun) => {
+    const lister = pacedLister(createCliLister(binary, listRun), sleepOpt(deps));
+    return ui.task('Trash: listing /trash and /photos-trash (inventory only)', () =>
+      inventoryTrash(lister.list, config.outDir, ctx.now()),
+    );
+  });
   const summary = summariseTrash(inventories);
   ui.summary('Trash inventory', formatTrashSummary(summary, getSymbols()));
   if (summary.sections.some((section) => section.listingError)) process.exitCode = 1;
@@ -1039,6 +1145,7 @@ export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promi
     logger,
     now: deps.now ?? (() => new Date()),
     clock,
+    cliShell: { disabled: false, warned: false },
   };
 
   ui.welcome();

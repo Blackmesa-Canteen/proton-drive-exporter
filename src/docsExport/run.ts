@@ -30,7 +30,7 @@ import {
   type Rng,
 } from './pacing.js';
 import { UnsafePathError } from './output.js';
-import { ProfileError } from './profile.js';
+import { ProfileError, type BrowserProfile } from './profile.js';
 import type { ExportFormat } from './selectors.js';
 
 export interface Phase2Exported {
@@ -78,9 +78,38 @@ export interface Phase2Report {
   notAttempted: number;
   /** Requests the origin allowlist aborted (details at debug level only). */
   blockedRequests: number;
+  /** Times the browser was restarted after it closed or crashed (absent when never). */
+  browserRelaunches?: number;
 }
 
 export type ExportDocumentFn = typeof defaultExportDocument;
+
+/**
+ * Relaunches allowed in a row without progress (an export attempt in which the browser stayed
+ * up). The next crash after that ends phase 2.
+ */
+export const MAX_RELAUNCHES_WITHOUT_PROGRESS = 2;
+
+/**
+ * Playwright's wording when the browser, its context or the page went away under the export
+ * ("Target page, context or browser has been closed", "Browser has been closed",
+ * "browser has disconnected", "Target closed", "Page crashed"). Pure.
+ */
+export function looksLikeBrowserGone(message: string): boolean {
+  return /target page, context or browser has been closed|browser has been closed|browser has disconnected|target closed|page crashed|context closed/i.test(
+    message,
+  );
+}
+
+/** Phase 2 settings from the configuration (`--editor-timeout`, `--download-timeout`). Pure. */
+export function tuningFromConfig(
+  config: Pick<ExportConfig, 'editorTimeoutSeconds' | 'downloadTimeoutSeconds'>,
+): Pick<ExportTuning, 'readyTimeoutMs' | 'downloadTimeoutMs'> {
+  return {
+    readyTimeoutMs: config.editorTimeoutSeconds * 1000,
+    downloadTimeoutMs: config.downloadTimeoutSeconds * 1000,
+  };
+}
 
 /** Progress callback: `result` is null when document `index` starts. */
 export type Phase2Progress = (
@@ -243,12 +272,35 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
   const report = emptyPhase2Report(total, now());
 
   let session: BrowserSession | undefined;
+  /** Kept from a crashed session for the relaunch (same profile, also when temporary). */
+  let keptProfile: BrowserProfile | undefined;
   const page = async () => {
-    session ??= await openSession(config, {
-      ...deps.sessionOptions,
-      ...(logger !== undefined ? { logger } : {}),
-    });
+    if (session === undefined) {
+      const reuse = keptProfile;
+      keptProfile = undefined;
+      session = await openSession(config, {
+        ...deps.sessionOptions,
+        ...(reuse !== undefined ? { reuseProfile: reuse } : {}),
+        ...(logger !== undefined ? { logger } : {}),
+      });
+    }
     return session.page;
+  };
+  let relaunches = 0;
+  let relaunchesInARow = 0;
+  let blockedBefore = 0;
+  const blockedSoFar = () => blockedBefore + (session?.blockedRequests ?? 0);
+  /** Closes a crashed browser, keeping its profile for the next `page()`. */
+  const dropSession = async () => {
+    const gone = session;
+    session = undefined;
+    if (gone === undefined) return;
+    blockedBefore += gone.blockedRequests;
+    try {
+      keptProfile = await gone.detach();
+    } catch (error) {
+      logger?.debug({ error: String(error) }, 'could not detach the crashed browser');
+    }
   };
   const exportOptions = {
     outDir: config.outDir,
@@ -257,7 +309,7 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
     onLoginRequired: deps.onLoginRequired,
     now,
     ...(logger !== undefined ? { logger } : {}),
-    ...(deps.tuning !== undefined ? { tuning: deps.tuning } : {}),
+    tuning: { ...tuningFromConfig(config), ...deps.tuning },
   };
 
   let index = 0;
@@ -266,7 +318,7 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
   const checkpoint = async () => {
     if (deps.onCheckpoint === undefined) return;
     report.notAttempted = total - (index + 1);
-    report.blockedRequests = session?.blockedRequests ?? 0;
+    report.blockedRequests = blockedSoFar();
     try {
       await deps.onCheckpoint(report);
     } catch (error) {
@@ -317,6 +369,7 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
       const settled: FormatOutcome[] = [];
       let last: DocumentExportResult | undefined;
       let attempt = 0;
+      let browserAbort: string | null = null;
       for (;;) {
         attempt += 1;
         const result = await exportFn(await page(), current, selection, exportOptions);
@@ -325,6 +378,29 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
         if (result.kind !== 'unknown') current = { ...current, kind: result.kind };
         const failed = result.outcomes.filter((outcome) => outcome.status === 'failed');
         settled.push(...result.outcomes.filter((outcome) => outcome.status !== 'failed'));
+        const gone =
+          session?.disconnected === true ||
+          failed.some(
+            (outcome) => outcome.status === 'failed' && looksLikeBrowserGone(outcome.error),
+          );
+        if (gone) {
+          // The browser closed or crashed under this attempt: restart it with the same profile.
+          await dropSession();
+          if (relaunchesInARow >= MAX_RELAUNCHES_WITHOUT_PROGRESS) {
+            browserAbort =
+              `the browser closed or crashed ${relaunchesInARow + 1} times in a row without ` +
+              'finishing an export attempt; phase 2 stopped. Check memory and disk space, close ' +
+              'other browser windows of this profile, then run again with --only-docs (finished ' +
+              'documents are skipped)';
+            settled.push(...failed);
+            break;
+          }
+          relaunchesInARow += 1;
+          relaunches += 1;
+          logger?.debug({ relaunchesInARow }, 'browser gone; relaunching');
+        } else {
+          relaunchesInARow = 0;
+        }
         const retryable = failed.some(
           (outcome) => outcome.status === 'failed' && outcome.retryable,
         );
@@ -332,12 +408,19 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
           settled.push(...failed);
           break;
         }
+        selection = remainingSelection(formats, settled);
+        if (gone) {
+          notice(
+            `Document ${index + 1}/${total}: the browser closed or crashed (attempt ${attempt} ` +
+              `of ${MAX_ATTEMPTS}); restarting it and trying again`,
+          );
+          continue;
+        }
         const delay = backoffDelay(attempt);
         notice(
           `Document ${index + 1}/${total}: attempt ${attempt} of ${MAX_ATTEMPTS} failed; ` +
             `trying again in ${Math.round(delay / 1000)} s`,
         );
-        selection = remainingSelection(formats, settled);
         await sleep(delay);
       }
 
@@ -347,6 +430,13 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
       const outcome = documentOutcome(settled);
       tracker.record(outcome);
       deps.onProgress?.(index, total, final);
+
+      if (browserAbort !== null) {
+        notice(`Document ${index + 1}/${total}: the browser keeps closing; phase 2 stopped`);
+        report.aborted = { reason: browserAbort };
+        index += 1;
+        break;
+      }
 
       if (outcome === 'failed') {
         notice(`Document ${index + 1}/${total} failed after ${attempt} attempts`);
@@ -376,15 +466,20 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
     report.aborted = { reason: error.message };
   } finally {
     report.notAttempted = Math.max(total - index, 0);
+    report.blockedRequests = blockedSoFar();
+    if (report.blockedRequests > 0) {
+      logger?.debug({ blocked: report.blockedRequests }, 'requests blocked by the allowlist');
+    }
+    if (relaunches > 0) report.browserRelaunches = relaunches;
     if (session !== undefined) {
-      report.blockedRequests = session.blockedRequests;
-      if (report.blockedRequests > 0) {
-        logger?.debug({ blocked: report.blockedRequests }, 'requests blocked by the allowlist');
-      }
       await session.close().catch((error: unknown) => {
         logger?.debug({ error: String(error) }, 'could not close the browser cleanly');
       });
     }
+    // A crashed session's profile that was never reused (a temporary one is deleted here).
+    await keptProfile?.dispose().catch((error: unknown) => {
+      logger?.debug({ error: String(error) }, 'could not remove the browser profile');
+    });
     report.finishedAt = now().toISOString();
   }
   return report;

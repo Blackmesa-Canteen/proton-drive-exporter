@@ -27,6 +27,7 @@ import {
   LoginRequiredError,
   SidecarSchema,
   buildEditorUrl,
+  exportDocument,
   openBrowserSession,
   runDocsExport,
   sha256File,
@@ -642,5 +643,67 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
       ['odt', 'format-unavailable'],
     ]);
     expectReadOnly();
+  });
+
+  it('a browser closed mid-run is relaunched with the same profile and the document finishes', async () => {
+    variants.set('docA', { title: 'Meeting notes' });
+    variants.set('docB', { title: 'Plans' });
+    const profiles: string[] = [];
+    let calls = 0;
+    const h = harness({
+      exportDocument: async (page, d, formats, options) => {
+        calls += 1;
+        // Simulate a crash: the test closes the whole context under the exporter.
+        if (calls === 1) await page.context().close();
+        return exportDocument(page, d, formats, options);
+      },
+    });
+    const open = h.deps.openSession;
+    h.deps.openSession = async (cfg, options) => {
+      const session = await (open as NonNullable<typeof open>)(cfg, options);
+      profiles.push(session.profile.dir);
+      return session;
+    };
+    const notices: string[] = [];
+    h.deps.onNotice = (message) => notices.push(message);
+    const report = await runDocsExport(
+      [
+        doc('docA', { relativePath: 'Notes/Meeting notes' }),
+        doc('docB', { relativePath: 'Plans' }),
+      ],
+      config(),
+      h.deps,
+    );
+    expect(report.aborted).toBeNull();
+    expect(report.failed).toEqual([]);
+    expect(report.exported.map((e) => e.file)).toEqual([
+      'my-files/Notes/Meeting notes.docx',
+      'my-files/Plans.docx',
+    ]);
+    expect(report.browserRelaunches).toBe(1);
+    expect(h.sessions).toBe(2);
+    // Same (temporary) profile for the relaunch; it is removed at the end.
+    expect(profiles).toHaveLength(2);
+    expect(profiles[1]).toBe(profiles[0]);
+    expect(existsSync(profiles[0] as string)).toBe(false);
+    expect(notices.join('\n')).toMatch(/closed or crashed .*restarting it/);
+    // No backoff wait for the relaunch; one pace pause between the two documents.
+    expect(h.sleeps).toEqual([1_000]);
+    expectReadOnly();
+  });
+
+  it('stops phase 2 when the browser keeps closing (two relaunches without progress)', async () => {
+    const h = harness({
+      exportDocument: async (page, d, formats, options) => {
+        await page.context().close();
+        return exportDocument(page, d, formats, options);
+      },
+    });
+    const report = await runDocsExport([doc('docA'), doc('docB')], config(), h.deps);
+    expect(h.sessions).toBe(3);
+    expect(report.failed).toHaveLength(1);
+    expect(report.failed[0]?.error).toMatch(/has been closed/);
+    expect(report.aborted?.reason).toMatch(/closed or crashed 3 times in a row/);
+    expect(report.notAttempted).toBe(1);
   });
 });

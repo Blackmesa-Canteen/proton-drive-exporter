@@ -1,5 +1,8 @@
 import {
   DEFAULT_DOCS_FORMATS,
+  DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
+  DEFAULT_EDITOR_TIMEOUT_SECONDS,
+  DEFAULT_PHASE1_RETRIES,
   DEFAULT_PACE,
   DEFAULT_SECTIONS,
   DEFAULT_SHEETS_FORMATS,
@@ -55,6 +58,15 @@ export function equivalentCommand(config: Readonly<ExportConfig>): string {
   if (config.onlyDocs) args.push('--only-docs');
   if (config.skipDocs) args.push('--skip-docs');
   if (config.limit !== undefined) args.push('--limit', String(config.limit));
+  if (config.phase1Retries !== DEFAULT_PHASE1_RETRIES) {
+    args.push('--phase1-retries', String(config.phase1Retries));
+  }
+  if (config.editorTimeoutSeconds !== DEFAULT_EDITOR_TIMEOUT_SECONDS) {
+    args.push('--editor-timeout', String(config.editorTimeoutSeconds));
+  }
+  if (config.downloadTimeoutSeconds !== DEFAULT_DOWNLOAD_TIMEOUT_SECONDS) {
+    args.push('--download-timeout', String(config.downloadTimeoutSeconds));
+  }
   for (const uid of config.uids) args.push('--uid', uid);
   if (config.cliPath !== undefined) args.push('--cli-path', config.cliPath);
   if (config.allowUnverifiedCli) args.push('--allow-unverified-cli');

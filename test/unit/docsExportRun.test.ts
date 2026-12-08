@@ -9,6 +9,9 @@ import { resolveConfig, type ExportConfig } from '../../src/config.js';
 import {
   BrowserLaunchError,
   LoginRequiredError,
+  MAX_RELAUNCHES_WITHOUT_PROGRESS,
+  looksLikeBrowserGone,
+  tuningFromConfig,
   buildSidecar,
   baseTargetPath,
   runDocsExport,
@@ -47,21 +50,48 @@ function config(): ExportConfig {
 const fakePage = {} as Page;
 
 function harness(exportDocument: ExportDocumentFn, extra: Partial<DocsExportDeps> = {}) {
-  const log = { sleeps: [] as number[], sessions: 0, closed: 0, progress: [] as string[] };
-  const session: BrowserSession = {
-    page: fakePage,
-    profile: { dir: '/x', ephemeral: false, dispose: () => Promise.resolve() },
-    blockedRequests: 4,
-    close: () => {
-      log.closed += 1;
+  const log = {
+    sleeps: [] as number[],
+    sessions: 0,
+    closed: 0,
+    detached: 0,
+    disposed: 0,
+    progress: [] as string[],
+    reusedProfiles: [] as (string | undefined)[],
+    /** Set to make the current session report itself as disconnected. */
+    disconnectCurrent: false,
+  };
+  const profile = {
+    dir: '/x',
+    ephemeral: true,
+    dispose: () => {
+      log.disposed += 1;
       return Promise.resolve();
     },
   };
   const deps: DocsExportDeps = {
     toolVersion: '0.0.0-test',
     exportDocument,
-    openSession: () => {
+    openSession: (_cfg, options) => {
       log.sessions += 1;
+      log.reusedProfiles.push(options?.reuseProfile?.dir);
+      const session: BrowserSession = {
+        page: fakePage,
+        profile,
+        blockedRequests: 4,
+        get disconnected() {
+          return log.disconnectCurrent;
+        },
+        close: () => {
+          log.closed += 1;
+          return profile.dispose();
+        },
+        detach: () => {
+          log.detached += 1;
+          log.disconnectCurrent = false;
+          return Promise.resolve(profile);
+        },
+      };
       return Promise.resolve(session);
     },
     sleep: (ms) => {
@@ -365,5 +395,131 @@ describe('runDocsExport (stubbed browser)', () => {
 describe('unit test guard', () => {
   it('points Playwright at a missing browser folder so no unit test can reach Proton', () => {
     expect(process.env.PLAYWRIGHT_BROWSERS_PATH).toContain('never-launch-a-browser');
+  });
+});
+
+const crashed = (d: QueuedDocument): DocumentExportResult => ({
+  uid: d.uid,
+  kind: d.kind,
+  editorUrl: 'https://docs.proton.me/doc',
+  outcomes: [
+    {
+      status: 'failed',
+      format: 'docx',
+      error: 'Error: page.goto: Target page, context or browser has been closed',
+      retryable: true,
+    },
+  ],
+});
+
+describe('runDocsExport: browser closed or crashed', () => {
+  it("recognises Playwright's wording for a browser that went away", () => {
+    expect(looksLikeBrowserGone('page.goto: Target page, context or browser has been closed')).toBe(
+      true,
+    );
+    expect(looksLikeBrowserGone('browserContext.newPage: Browser has been closed.')).toBe(true);
+    expect(looksLikeBrowserGone('Error: browser has disconnected')).toBe(true);
+    expect(looksLikeBrowserGone('Protocol error: Target closed')).toBe(true);
+    expect(looksLikeBrowserGone('Error: Page crashed')).toBe(true);
+    expect(looksLikeBrowserGone('EditorStepError: no download within 120 s')).toBe(false);
+  });
+
+  it('relaunches with the same profile and continues the document; counts as one attempt', async () => {
+    let calls = 0;
+    const { deps, log } = harness((_page, d) => {
+      calls += 1;
+      return Promise.resolve(calls === 1 ? crashed(d) : exported(d));
+    });
+    const notices: string[] = [];
+    deps.onNotice = (message) => notices.push(message);
+    const report = await runDocsExport([doc('a')], config(), deps);
+    expect(report.exported).toHaveLength(1);
+    expect(report.failed).toEqual([]);
+    expect(report.aborted).toBeNull();
+    expect(report.browserRelaunches).toBe(1);
+    expect(log.sessions).toBe(2);
+    expect(log.detached).toBe(1);
+    // The relaunch reuses the profile of the crashed session; only the final close disposes it.
+    expect(log.reusedProfiles).toEqual([undefined, '/x']);
+    expect(log.disposed).toBe(1);
+    // No backoff wait before the relaunch.
+    expect(log.sleeps).toEqual([]);
+    expect(notices.join('\n')).toMatch(/closed or crashed \(attempt 1 of 3\); restarting/);
+    // Blocked requests of both sessions are summed.
+    expect(report.blockedRequests).toBe(8);
+  });
+
+  it('a session that reports itself disconnected is relaunched too', async () => {
+    let calls = 0;
+    const { deps, log } = harness((_page, d) => {
+      calls += 1;
+      if (calls === 1) {
+        log.disconnectCurrent = true;
+        return Promise.resolve(failed(d));
+      }
+      return Promise.resolve(exported(d));
+    });
+    const report = await runDocsExport([doc('a')], config(), deps);
+    expect(report.exported).toHaveLength(1);
+    expect(log.sessions).toBe(2);
+    expect(report.browserRelaunches).toBe(1);
+  });
+
+  it('aborts phase 2 after two relaunches in a row without progress', async () => {
+    const seen: string[] = [];
+    const { deps, log } = harness((_page, d) => {
+      seen.push(d.linkId);
+      return Promise.resolve(crashed(d));
+    });
+    const report = await runDocsExport([doc('a'), doc('b')], config(), deps);
+    expect(MAX_RELAUNCHES_WITHOUT_PROGRESS).toBe(2);
+    expect(seen).toEqual(['a', 'a', 'a']);
+    expect(log.sessions).toBe(3);
+    expect(report.failed).toHaveLength(1);
+    expect(report.failed[0]).toMatchObject({ uid: 'v~a', attempts: 3 });
+    expect(report.aborted?.reason).toMatch(/closed or crashed 3 times in a row/);
+    expect(report.notAttempted).toBe(1);
+    expect(report.browserRelaunches).toBe(2);
+    // The kept profile of the last crash is disposed at the end.
+    expect(log.disposed).toBe(1);
+  });
+
+  it('an attempt with a working browser resets the count', async () => {
+    const attempts = new Map<string, number>();
+    const { deps, log } = harness((_page, d) => {
+      const n = (attempts.get(d.linkId) ?? 0) + 1;
+      attempts.set(d.linkId, n);
+      return Promise.resolve(n === 1 ? crashed(d) : exported(d));
+    });
+    const report = await runDocsExport([doc('a'), doc('b'), doc('c')], config(), deps);
+    expect(report.exported).toHaveLength(3);
+    expect(report.aborted).toBeNull();
+    expect(report.browserRelaunches).toBe(3);
+    expect(log.sessions).toBe(4);
+  });
+});
+
+describe('runDocsExport: timeouts from the configuration', () => {
+  it('tuningFromConfig maps --editor-timeout and --download-timeout to milliseconds', () => {
+    expect(tuningFromConfig({ editorTimeoutSeconds: 600, downloadTimeoutSeconds: 30 })).toEqual({
+      readyTimeoutMs: 600_000,
+      downloadTimeoutMs: 30_000,
+    });
+  });
+
+  it('passes the configured timeouts to the exporter; explicit tuning still wins', async () => {
+    const seen: unknown[] = [];
+    const { deps } = harness((_page, d, _formats, options) => {
+      seen.push(options.tuning);
+      return Promise.resolve(exported(d));
+    });
+    const cfg = resolveConfig(
+      { out: path.join(tmp, 'out'), nonInteractive: true, editorTimeout: 900, downloadTimeout: 45 },
+      tmp,
+    );
+    await runDocsExport([doc('a')], cfg, deps);
+    expect(seen[0]).toMatchObject({ readyTimeoutMs: 900_000, downloadTimeoutMs: 45_000 });
+    await runDocsExport([doc('b')], cfg, { ...deps, tuning: { readyTimeoutMs: 5 } });
+    expect(seen[1]).toMatchObject({ readyTimeoutMs: 5, downloadTimeoutMs: 45_000 });
   });
 });

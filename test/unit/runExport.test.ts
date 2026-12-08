@@ -14,6 +14,7 @@ import {
   type RunDocsExport,
 } from '../../src/docsExport/index.js';
 import type { RunProtonCli } from '../../src/preflight/probes.js';
+import type { OpenCliShell } from '../../src/protonCli/session.js';
 import type { ExporterManifest } from '../../src/report/exporterManifest.js';
 import type { QueuedDocument } from '../../src/takeout/docsQueue.js';
 import { runExport } from '../../src/run.js';
@@ -209,6 +210,141 @@ describe('runExport (non-interactive, fake CLI)', () => {
     expect(text).toContain('--skip-docs: Docs and Sheets not exported; use --only-docs later.');
     expect(text).toContain('3 Docs/Sheets queued for export through the web editor.');
     // The fixture contains one takeout error.
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('dry run: listings go through one CLI shell, closed at the end', async () => {
+    const perProcess = fakeCli();
+    const backend = fakeCli();
+    const log = { opened: 0, closed: 0, runs: [] as string[] };
+    const openCliShell: OpenCliShell = () => {
+      log.opened += 1;
+      return Promise.resolve({
+        run: async (argv) => {
+          log.runs.push(argv.slice(0, 2).join(' '));
+          return { ...(await backend(binary, argv)), stderr: '' };
+        },
+        close: () => {
+          log.closed += 1;
+          return Promise.resolve();
+        },
+      });
+    };
+    await runExport(config({ dryRun: true }), {
+      run: perProcess,
+      openCliShell,
+      sleep: () => Promise.resolve(),
+    });
+    // Per process: only the preflight (version, login probe).
+    expect(perProcess.calls).toEqual(['version', 'filesystem list /']);
+    // The walk: 6 listings, all in the shell.
+    expect(log.runs.filter((c) => c === 'filesystem list')).toHaveLength(6);
+    expect(log).toMatchObject({ opened: 1, closed: 1 });
+    expect(stderr.join('')).not.toContain('shell mode did not work');
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('dry run: a CLI shell that does not start falls back per process, warned once', async () => {
+    const run = fakeCli();
+    let opened = 0;
+    const openCliShell: OpenCliShell = () => {
+      opened += 1;
+      return Promise.reject(new Error('no shell'));
+    };
+    await runExport(config({ dryRun: true }), {
+      run,
+      openCliShell,
+      sleep: () => Promise.resolve(),
+    });
+    expect(opened).toBe(1);
+    // The login probe plus the 6 listings of the walk, per process.
+    expect(run.calls.filter((c) => c.startsWith('filesystem list')).length).toBe(7);
+    const text = stderr.join('');
+    expect(text.match(/shell mode did not work/g)).toHaveLength(1);
+    expect(text).toContain('one proton-drive start per folder');
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('phase 1: a failed takeout is re-run after 30 s and every run is in the manifest', async () => {
+    const cli = fakeCli();
+    let takeouts = 0;
+    const run: RunProtonCli = (bin, argv, opts) => {
+      if (argv[0] === 'takeout' && (takeouts += 1) === 1) {
+        opts?.onStderr?.('fetch failed: ECONNRESET\n');
+        return Promise.resolve({ code: 1, signal: null, stdout: '' });
+      }
+      return cli(bin, argv, opts);
+    };
+    const sleeps: number[] = [];
+    await runExport(config({ include: ['my-files'], skipDocs: true }), {
+      run,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    });
+    expect(takeouts).toBe(2);
+    expect(sleeps).toContain(30_000);
+    const manifest = JSON.parse(
+      await readFile(path.join(tmp, 'out', 'exporter-manifest.json'), 'utf8'),
+    ) as ExporterManifest;
+    expect(manifest.phase1?.attempts?.map((a) => [a.command, a.attempt, a.outcome])).toEqual([
+      ['takeout run', 1, 'failed'],
+      ['takeout run', 2, 'succeeded'],
+    ]);
+    const text = stderr.join('');
+    expect(text).toContain('proton-drive takeout run stopped (exit code 1), attempt 1 of 4');
+    expect(text).toContain('Trying again in 30 s');
+    expect(text).toContain('1 run of the official CLI failed and was retried');
+  });
+
+  it('phase 1: a takeout that reports no login stops at once with the login command', async () => {
+    const cli = fakeCli();
+    let takeouts = 0;
+    const run: RunProtonCli = (bin, argv, opts) => {
+      if (argv[0] === 'takeout') {
+        takeouts += 1;
+        opts?.onStderr?.('You need to login first\n');
+        return Promise.resolve({ code: 1, signal: null, stdout: '' });
+      }
+      return cli(bin, argv, opts);
+    };
+    const sleeps: number[] = [];
+    await runExport(config({ include: ['my-files'], skipDocs: true }), {
+      run,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    });
+    expect(takeouts).toBe(1);
+    expect(sleeps).toEqual([]);
+    expect(stderr.join('')).toContain('proton-drive auth login');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('--phase1-retries 0: a failed scoped download is not re-run', async () => {
+    let downloads = 0;
+    const run = fakeCli(
+      {},
+      {
+        download: () => {
+          downloads += 1;
+          return Promise.resolve({ code: 1, stdout: '' });
+        },
+      },
+    );
+    await runExport(config({ path: ['/my-files/Notes'], skipDocs: true, phase1Retries: 0 }), {
+      run,
+      sleep: () => Promise.resolve(),
+    });
+    expect(downloads).toBe(1);
+    const manifest = JSON.parse(
+      await readFile(path.join(tmp, 'out', 'exporter-manifest.json'), 'utf8'),
+    ) as ExporterManifest;
+    expect(manifest.phase1?.attempts?.map((a) => [a.target, a.outcome])).toEqual([
+      ['/my-files/Notes', 'failed'],
+    ]);
     expect(process.exitCode).toBe(1);
   });
 
