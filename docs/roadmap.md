@@ -4,6 +4,8 @@ Decisions by the maintainer on 2026-12-08. Items are small and concrete on purpo
 
 ## Before v0.1.0
 
+(The two items first planned for v0.2 were pulled into the release on 2026-12-08.)
+
 - Re-export a Doc or Sheet when it changed in Proton after the last export: record the node's
   `modificationTime` in the sidecar at export time; on resume, export again when Proton's time
   is newer (the previous file is kept with a collision suffix, never overwritten).
@@ -14,9 +16,6 @@ Decisions by the maintainer on 2026-12-08. Items are small and concrete on purpo
   before the first run, so a quiet minute does not look like a hang.
 - Integrity verification with the uploader's claimed digests and the end-of-run offer to verify
   (in progress).
-
-## v0.2
-
 - A human-readable receipt `report.md` in the output folder: what was exported, what was
   skipped or failed and why, verification results, the Docs/Sheets format limitations, how to
   re-run.
