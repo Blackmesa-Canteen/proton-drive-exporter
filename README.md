@@ -14,8 +14,7 @@ Docs and Sheets as office files (docx, xlsx and others). Files come through Prot
 `proton-drive` CLI; Docs and Sheets, which that CLI skips, are downloaded one at a time through
 the real Proton web editor, with the clicks you would make.
 
-> **Status: pre-alpha.** Docs and Sheets export has run against real Proton only on a small test
-> folder; the shared-with-me download is tested against mocks only. Not affiliated with Proton AG.
+Not affiliated with Proton AG.
 
 ## Guarantees
 
