@@ -2,7 +2,12 @@ import { chromium, type BrowserContext, type Page } from 'playwright';
 
 import type { ExportConfig } from '../config.js';
 import type { Logger } from '../util/logger.js';
-import { resolveProfile, type BrowserProfile, type ProfileOptions } from './profile.js';
+import {
+  clearStaleProfileLocks,
+  resolveProfile,
+  type BrowserProfile,
+  type ProfileOptions,
+} from './profile.js';
 import { DEFAULT_ALLOWED_HOSTS, isAllowedRequestUrl } from './urls.js';
 
 export const VIEWPORT = { width: 1280, height: 900 } as const;
@@ -35,15 +40,59 @@ export type OpenBrowserSession = (
   options?: BrowserSessionOptions,
 ) => Promise<BrowserSession>;
 
+/** Longest part of a launch error shown to the user. */
+const LAUNCH_DETAIL_MAX = 200;
+
+/**
+ * The first line of a Playwright launch error that says something: without the
+ * `browserType.launchPersistentContext:` prefix, the call log, colour codes and the boxes Playwright
+ * draws around hints; at most `LAUNCH_DETAIL_MAX` characters. Pure.
+ */
+export function launchErrorSummary(detail: string): string {
+  const text = detail
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .split(/\n\s*Call log:/)[0] as string;
+  const line =
+    text
+      .split('\n')
+      .map((part) =>
+        part
+          .replace(/^\s*browserType\.\w+:\s*/, '')
+          .replace(/[\u2500-\u257f]/g, '')
+          .trim(),
+      )
+      .find((part) => /[A-Za-z0-9]/.test(part)) ?? '';
+  return line.length > LAUNCH_DETAIL_MAX ? `${line.slice(0, LAUNCH_DETAIL_MAX - 3)}...` : line;
+}
+
+/**
+ * What the user sees when the browser does not start. "Not installed" only for Playwright's own
+ * wording (`Executable doesn't exist`, or `Chromium distribution '...' is not found` for
+ * `--browser-channel`); a locked profile gets its own advice; anything else shows the error's
+ * first line so the real cause is visible.
+ */
 export function launchErrorMessage(channel: ExportConfig['browserChannel'], detail: string) {
-  const missing = /executable doesn't exist|browserType\.launch|install/i.test(detail);
-  const hint =
-    channel === 'chromium'
-      ? 'Install the bundled browser once with "pnpm exec playwright install chromium", or use an ' +
-        'installed Chrome with --browser-channel chrome.'
-      : `Check that ${channel === 'chrome' ? 'Google Chrome' : 'Microsoft Edge'} is installed, ` +
-        'or drop --browser-channel to use the bundled Chromium.';
-  return `Could not start the browser${missing ? ' (browser not installed)' : ''}. ${hint}`;
+  if (/executable doesn't exist|chromium distribution\b.*\bnot found/i.test(detail)) {
+    const hint =
+      channel === 'chromium'
+        ? 'Install the bundled browser once with "pnpm exec playwright install chromium", or use ' +
+          'an installed Chrome with --browser-channel chrome.'
+        : `Check that ${channel === 'chrome' ? 'Google Chrome' : 'Microsoft Edge'} is installed, ` +
+          'or drop --browser-channel to use the bundled Chromium.';
+    return `Could not start the browser (browser not installed). ${hint}`;
+  }
+  if (/profile appears to be in use/i.test(detail)) {
+    return (
+      'Could not start the browser: its profile is locked by another browser process. This tool ' +
+      'clears stale locks by itself; if this persists, make sure no other run of ' +
+      'proton-drive-exporter is active.'
+    );
+  }
+  const summary = launchErrorSummary(detail);
+  return summary.length > 0
+    ? `Could not start the browser: ${summary}`
+    : 'Could not start the browser.';
 }
 
 /**
@@ -56,6 +105,14 @@ export const openBrowserSession: OpenBrowserSession = async (config, options = {
   const allowedHosts = options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS;
   const logger = options.logger;
   const profile = await resolveProfile(config, options.profile);
+
+  try {
+    const removed = await clearStaleProfileLocks(profile.dir);
+    if (removed.length > 0) logger?.debug({ removed }, 'removed stale browser profile locks');
+  } catch (error) {
+    // Not fatal: if a lock is still there, the launch below reports the profile as in use.
+    logger?.debug({ error: String(error) }, 'could not remove the browser profile locks');
+  }
 
   let context: BrowserContext;
   try {
