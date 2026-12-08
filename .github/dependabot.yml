@@ -30,3 +30,12 @@ updates:
     open-pull-requests-limit: 10
     commit-message:
       prefix: deps
+
+  # Base image tag bumps in the Containerfile (npm and github-actions do not cover them).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: deps

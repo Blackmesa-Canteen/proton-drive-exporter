@@ -1,0 +1,232 @@
+name: CLI version check
+
+# Weekly check of https://proton.me/download/drive/cli/index.html for a new official
+# `proton-drive` CLI release. The page publishes the SHA-512 of every binary; this tool pins
+# those in `cli-checksums.json` and refuses to run an unpinned binary (see PLAN.md section 4).
+#
+# Outcomes:
+#   * version already pinned with identical hashes: nothing to do, the job passes.
+#   * version already pinned with DIFFERENT hashes: the job FAILS loudly. Upstream changed a
+#     published binary in place, which is a supply-chain signal. It is never auto-updated.
+#   * new version: the hashes are merged into `cli-checksums.json` (older versions are kept),
+#     the `ARG PROTON_DRIVE_CLI_VERSION=` default in `Containerfile` is bumped when that file
+#     exists, and a pull request is opened for a human to review.
+#
+# The pull request is NEVER merged automatically: no auto-merge is enabled here and
+# `dependabot-automerge.yml` only acts on Dependabot PRs. The maintainer must compare the
+# hashes with the page by hand before merging.
+#
+# Repository settings required: Settings > Actions > General > "Allow GitHub Actions to
+# create and approve pull requests". Without it the PR step fails with a 403.
+# Pull requests opened with GITHUB_TOKEN do not trigger other workflows (GitHub's recursion
+# guard), so CI will not start by itself on the PR: push an empty commit to the branch or
+# close and reopen the PR to run the required checks before merging.
+#
+# The page lists more platforms than this tool pins (it currently also has freebsd/*); those
+# rows are ignored. The eight pinned targets must all be present, otherwise the job fails
+# because the page layout changed and the parser needs an update.
+
+on:
+  schedule:
+    # Weekly, Thursday 06:07 UTC.
+    - cron: "7 6 * * 4"
+  workflow_dispatch:
+
+concurrency:
+  group: cli-version-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Compare upstream CLI release with pinned checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the deps/proton-drive-cli-<version> branch
+      pull-requests: write # open the pull request
+    env:
+      CLI_PAGE_URL: https://proton.me/download/drive/cli/index.html
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A download failure fails the job (set -e plus curl --fail). The page is kept in
+      # RUNNER_TEMP so the working tree stays clean for the pull request step.
+      - name: Download release page
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
+            --max-time 60 --output "$RUNNER_TEMP/cli-index.html" "$CLI_PAGE_URL"
+          test -s "$RUNNER_TEMP/cli-index.html"
+          echo "Downloaded $(wc -c < "$RUNNER_TEMP/cli-index.html") bytes from $CLI_PAGE_URL"
+
+      # The page is treated as data only. HTML tags are stripped; a target label line such as
+      # `linux/x64` is followed within a few lines by a 128-hex-char SHA-512 line.
+      - name: Parse page and compare with cli-checksums.json
+        id: parse
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          PAGE = os.path.join(os.environ["RUNNER_TEMP"], "cli-index.html")
+          BODY = os.path.join(os.environ["RUNNER_TEMP"], "pr-body.md")
+          CHECKSUMS = "cli-checksums.json"
+          PAGE_URL = os.environ["CLI_PAGE_URL"]
+
+          # Page label -> key used in cli-checksums.json (the page's own order).
+          TARGETS = {
+              "macos/arm64": "macos-arm64",
+              "macos/x64": "macos-x64",
+              "linux/arm64": "linux-arm64",
+              "linux/x64": "linux-x64",
+              "linux/arm64-musl": "linux-arm64-musl",
+              "linux/x64-musl": "linux-x64-musl",
+              "windows/arm64": "windows-arm64",
+              "windows/x64": "windows-x64",
+          }
+          LABEL = re.compile(r"^[a-z]+/[a-z0-9-]+$")
+          HEX128 = re.compile(r"^[0-9a-fA-F]{128}$")
+          LOOKAHEAD = 5
+
+
+          def fail(message):
+              print("::error title=CLI release page::" + message)
+              sys.exit(1)
+
+
+          with open(PAGE, encoding="utf-8", errors="replace") as handle:
+              html = handle.read()
+          html = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", "\n", html)
+          text = re.sub(r"<[^>]*>", "\n", html)
+          lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+          version_match = re.search(r"\b\d+\.\d+\.\d+\b", text)
+          date_match = re.search(r"\b\d{4}-\d{2}-\d{2}\b", text)
+          if not version_match or not date_match:
+              fail("Could not find the version or the release date on the page. "
+                   "The page changed; the parser in cli-version-check.yml needs an update.")
+          version = version_match.group(0)
+          release_date = date_match.group(0)
+
+          found = {}
+          ignored = []
+          for index, line in enumerate(lines):
+              if not LABEL.match(line):
+                  continue
+              digest = None
+              for follower in lines[index + 1:index + 1 + LOOKAHEAD]:
+                  if LABEL.match(follower):
+                      break
+                  if HEX128.match(follower):
+                      digest = follower.lower()
+                      break
+              if line not in TARGETS:
+                  ignored.append(line)
+                  continue
+              if digest is None:
+                  continue
+              key = TARGETS[line]
+              if key in found and found[key] != digest:
+                  fail("Target " + line + " appears twice with different hashes.")
+              found[key] = digest
+
+          missing = sorted(set(TARGETS.values()) - set(found))
+          if missing:
+              fail("Expected the 8 targets " + ", ".join(TARGETS) + " but did not find a hash for: "
+                   + ", ".join(missing) + ". The page changed; the parser in "
+                   "cli-version-check.yml needs an update.")
+          print("Page: version " + version + ", released " + release_date + ", "
+                + str(len(found)) + " pinned targets found")
+          if ignored:
+              print("Ignored platforms not pinned by this tool: " + ", ".join(sorted(set(ignored))))
+
+          with open(CHECKSUMS, encoding="utf-8") as handle:
+              data = json.load(handle)
+          versions = data["versions"]
+
+          def emit(status):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("status=" + status + "\nversion=" + version + "\n")
+
+          if version in versions:
+              pinned = versions[version].get("sha512", {})
+              if pinned == found:
+                  print("Up to date: " + version + " is pinned with identical hashes.")
+                  if versions[version].get("releaseDate") != release_date:
+                      print("::warning::Release date differs from cli-checksums.json "
+                            "(page: " + release_date + ")")
+                  emit("up-to-date")
+                  sys.exit(0)
+              for key in sorted(set(pinned) | set(found)):
+                  if pinned.get(key) != found.get(key):
+                      print("MISMATCH " + key + "\n  pinned:   " + str(pinned.get(key))
+                            + "\n  upstream: " + str(found.get(key)))
+              fail("Version " + version + " is already pinned in cli-checksums.json but the "
+                   "hashes on the page DIFFER. This is a security signal (a published binary "
+                   "changed in place). Nothing was updated; investigate before trusting either.")
+
+          versions[version] = {"releaseDate": release_date, "sha512": found}
+          data["versions"] = {
+              key: versions[key]
+              for key in sorted(versions, key=lambda v: [int(p) for p in v.split(".")])
+          }
+          with open(CHECKSUMS, "w", encoding="utf-8") as handle:
+              json.dump(data, handle, indent=2, ensure_ascii=False)
+              handle.write("\n")
+
+          rows = "\n".join("| `" + key + "` | `" + found[key] + "` |" for key in found)
+          body = (
+              "New official proton-drive CLI release **" + version + "** (" + release_date + ") "
+              "found at " + PAGE_URL + ".\n\n"
+              "This pins its SHA-512 checksums in `cli-checksums.json` (older versions are kept)"
+              " and, when a `Containerfile` exists, sets the default of "
+              "`ARG PROTON_DRIVE_CLI_VERSION`.\n\n"
+              "| Target | SHA-512 |\n| --- | --- |\n" + rows + "\n\n"
+              "**Before merging:** open " + PAGE_URL + " and compare every hash above with the "
+              "page by hand. The hashes were copied by a script from the same page, so this "
+              "check only has value if a human does it independently. This PR is never merged "
+              "automatically. CI does not start on PRs opened by `GITHUB_TOKEN`; push an empty "
+              "commit or close and reopen the PR to run the required checks.\n"
+          )
+          with open(BODY, "w", encoding="utf-8") as handle:
+              handle.write(body)
+          print("New version " + version + " merged into " + CHECKSUMS)
+          emit("new")
+          PY
+
+      # Tolerates a missing Containerfile (it may not exist yet). The version was validated as
+      # digits and dots by the parser, so it is safe to put into the sed expression.
+      - name: Bump default CLI version in Containerfile
+        if: ${{ steps.parse.outputs.status == 'new' }}
+        env:
+          CLI_VERSION: ${{ steps.parse.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -f Containerfile ]; then
+            sed -i -E "s/^(ARG PROTON_DRIVE_CLI_VERSION=).*/\1${CLI_VERSION}/" Containerfile
+            grep -n '^ARG PROTON_DRIVE_CLI_VERSION=' Containerfile || echo "No ARG PROTON_DRIVE_CLI_VERSION line found"
+          else
+            echo "No Containerfile; only cli-checksums.json is updated"
+          fi
+
+      # Never auto-merged. Labels: `dependencies` (the label Dependabot uses).
+      - name: Open pull request
+        if: ${{ steps.parse.outputs.status == 'new' }}
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: deps/proton-drive-cli-${{ steps.parse.outputs.version }}
+          base: main
+          commit-message: "deps: pin proton-drive CLI ${{ steps.parse.outputs.version }}"
+          title: "deps: pin proton-drive CLI ${{ steps.parse.outputs.version }}"
+          body-path: ${{ runner.temp }}/pr-body.md
+          labels: dependencies
+          delete-branch: true
