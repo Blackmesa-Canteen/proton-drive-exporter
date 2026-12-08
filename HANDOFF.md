@@ -76,7 +76,29 @@ Docs web app (https://github.com/ProtonMail/WebClients)
   Docs: `download-docx`, `download-odt` (feature-flagged), `download-html`, `download-txt`,
   `download-md`, `download-pdf` (opens a print modal, do not use);
   Sheets: `download-xlsx`, `download-csv`, `download-tsv`.
-  Same dropdown component serves both document types.
+  CORRECTED 2026-12-08 (first real scoped run, and the same file re-read): the dropdown serves
+  Docs only. `if (isSpreadsheet) { ... return <input data-testid="sheet-name-input" .../> ... }`
+  returns early with a plain title input: no `document-name-dropdown`, no download test ids. The
+  `download-xlsx|csv|tsv` test ids in that file are unreachable for spreadsheets. The run exported
+  a Doc correctly, then waited on the Sheet at "opening in the editor" until the ready timeout,
+  because readiness was `document-name-dropdown` only.
+- Sheets download (verified 2026-12-08 from the error screenshot of that run and WebClients
+  source): the Download action lives in the Sheets editor's own menubar, rendered inside the
+  editor iframe (host `docs-editor.proton.me`, the closed `@proton-docs/sheets-editor` package).
+  The menubar reads "File  Edit  View  Insert  Format  Data". Its labels come from the open-source
+  adapter applications/docs-editor/src/app/Containers/adapters/sheets/sheetsMessages/menus.ts:
+  `menus.file` = "File"; `fileMenu.Download` = "Download"; `fileMenu['Microsoft Excel (.xlsx)']` =
+  "Microsoft Excel (.xlsx)"; "Comma Separated Values (.csv)"; "Tab Separated Values (.tsv)". The
+  same File menu also has "Print" and "Download logs" (never click those). Choosing a format calls
+  the host's `handleFileMenuAction({type: 'download', format})`, which runs the same
+  `exportAndDownload` as for Docs, so the `download` event fires on the page as before.
+- The host status pill "End-to-end encrypted" (`changes-info-e2e-encrypted`) is rendered for
+  Sheets too (visible next to the title in the screenshot), so the sync-readiness check applies to
+  both kinds. Readiness is now `document-name-dropdown` (Doc) OR `sheet-name-input` (Sheet)
+  visible; kind detection for `unknown` queue entries is which of the two is present.
+- Chromium showed a "Restore pages?" bubble (crash-restore infobar, left over from an earlier hard
+  kill of the profile). It did not block the run; the browser now starts with
+  `--hide-crash-restore-bubble` so it does not appear.
 - Trashed document: `TrashedDocumentModal` cannot be closed; actions are "Take out of
   trash" (write) or "Go to Drive". Treat as not exportable.
 - Export filename sanitisation is done by the app (docs-core ExportAndDownload.ts); we only
@@ -106,7 +128,8 @@ Proton Terms (https://proton.me/legal/terms, modified 2026-11-05)
 
 1. Files via the official CLI subprocess, not the SDK in-process. Reason: auth and crypto
    stay with Proton; we hold no credentials.
-2. Docs/Sheets via Playwright on the real editor, clicking only the test ids above. No Docs
+2. Docs/Sheets via Playwright on the real editor, clicking only the test ids above (Sheets: the
+   five allowlisted File-menu names in section 1, as the Sheets header has no such test ids). No Docs
    API calls, no yjs decoding.
 3. Read-only: CLI subcommand allowlist enforced in code and tested.
 4. Pace: default random 2–5 s between documents, `--pace <min>-<max>`, floor 1 s, one tab,
@@ -155,11 +178,29 @@ Added with the M2 implementation (2026-12-08). Phase 2 was built and tested only
 mock page in `test/e2e-mock/page/`; nothing below has been checked against real Proton.
 
 - [ ] Whether `type=` in the editor URL must match the node kind. For queue entries of kind
-      `unknown` the tool opens `type=doc`, reads the kind from the Download submenu, and reloads
-      with `type=sheet` for a Sheet. This assumes a Sheet opened with `type=doc` still renders
-      the header and a Sheets Download menu (not an error page or a broken editor).
+      `unknown` the tool opens `type=doc`, reads the kind from the header (`sheet-name-input` =
+      Sheet, `document-name-dropdown` = Doc; only if both show, the old look into the Download
+      submenu), and reloads with `type=sheet` for a Sheet. This assumes a Sheet opened with
+      `type=doc` still renders the Sheets header (not an error page or a Docs header).
 - [ ] Menu mechanics: `dropdown-download` opens its submenu on click (not hover only), and
       whether the menu stays open or closes after a format click (the code handles both).
+
+Added with the Sheets fix (2026-12-08). Built against the mock only (`?kind=sheet`, an iframe with
+`sheet-editor.html`); the facts are in section 1, these details are not verified in a real run.
+
+- [ ] Exact roles of the real Sheets menubar entries: `menuitem` (assumed, with `button` as the
+      fallback for "File" only) for File, Download and the three formats. If Download or the
+      format entries are not `menuitem`, the export fails with "the Sheets ... menu did not open".
+- [ ] Whether "Download" opens its submenu on click or on hover only. The tool clicks it and, if
+      no format entry shows within `menuTimeoutMs`, hovers it once. The mock covers click and
+      hover-open; a submenu that a click toggles closed again is not covered.
+- [ ] English UI assumed: the five names are matched exactly ("File", "Download",
+      "Microsoft Excel (.xlsx)", "Comma Separated Values (.csv)", "Tab Separated Values (.tsv)").
+      In another UI language, or if the accessible name carries extra text (an icon label, a
+      shortcut), nothing matches and the Sheet fails; nothing else is ever clicked.
+- [ ] The editor iframe is found by host name `docs-editor.proton.me` (exact), otherwise as the
+      first child frame with a `menubar` or a "File" entry. Unverified that the real frame URL is
+      on that host and that the menubar is in that frame rather than a nested one.
 - [ ] Modal detection: any visible `[role="dialog"]`, `[role="alertdialog"]` or `dialog[open]`
       before the menu is opened skips the document as `blocked-by-dialog`. Unknown whether the
       editor normally shows onboarding, "what's new", upsell or notice modals on open (which
@@ -185,7 +226,8 @@ mock page in `test/e2e-mock/page/`; nothing below has been checked against real 
       and with service workers blocked (`serviceWorkers: 'block'`, so no request bypasses the
       route). Browser-internal traffic (component updates, Safe Browsing) is not routed by
       Playwright and is not covered by the allowlist.
-- [ ] Readiness: visible `document-name-dropdown` (decryption finished, section 1), child frames
+- [ ] Readiness: visible `document-name-dropdown` or `sheet-name-input` (decryption finished,
+      section 1), child frames
       loaded, then the realtime status `changes-info-e2e-encrypted` with no connecting/saving
       spinner (up to `syncTimeoutMs` 20 s, then the export goes on anyway), then 0.3 s settle.
       The source facts are in section 1; unverified in a real run: that the status test ids are

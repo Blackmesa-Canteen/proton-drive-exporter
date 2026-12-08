@@ -136,6 +136,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Phase 2 hung on every Proton Sheet at "opening in the editor" until the ready timeout: a Sheet's
+  header has no `document-name-dropdown` (only a plain title input, `sheet-name-input`), so the
+  editor never counted as ready, and the Sheets download test ids in the host dropdown are never
+  rendered. The editor is now ready when either header shows, a document of unknown kind is told
+  apart by which one is present (no click), and a Sheet is downloaded through the Sheets editor's
+  own menu in the editor iframe: **File**, **Download**, then "Microsoft Excel (.xlsx)",
+  "Comma Separated Values (.csv)" or "Tab Separated Values (.tsv)", clicked by exact accessible
+  name from a five-name allowlist (`clickAllowedByName`; "Print" and "Download logs" are refused).
+  ESLint now restricts `.hover()` like `.click()` to `src/docsExport/selectors.ts`. The Sheets test
+  ids are off the click allowlist. The mock gained a Sheets editor frame.
+- Chromium no longer shows the "Restore pages?" bubble after an earlier run was killed hard
+  (`--hide-crash-restore-bubble`).
 - Phase 2 asked to log in again on every document although the session was valid: Proton's apps
   pass through `account.proton.me` (a spinner, no form) on navigation, and any login URL counted as
   "login required". Now a login URL counts at once only with a visible sign-in form, otherwise

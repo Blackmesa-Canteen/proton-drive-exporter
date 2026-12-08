@@ -46,7 +46,9 @@ Why Playwright for Docs/Sheets:
 - The only open way to get docx/xlsx is Proton's own editor. The host UI exposes stable
   `data-testid` hooks: `document-name-dropdown`, `dropdown-download`, then `download-docx`,
   `download-odt`, `download-html`, `download-txt`, `download-md` (Docs) and `download-xlsx`,
-  `download-csv`, `download-tsv` (Sheets). Same dropdown for both document types.
+  `download-csv`, `download-tsv` (Sheets). CORRECTED 2026-12-08: the dropdown serves Docs only;
+  a Sheet's header has a plain title input (`sheet-name-input`) and its Download lives in the
+  Sheets editor's File menu inside the editor iframe (HANDOFF.md section 1).
 - Editor URL (from the SDK): `https://docs.proton.me/doc?type=<doc|sheet>&mode=open&volumeId=<v>&linkId=<l>`.
   The takeout manifest gives us `uid`, which the SDK splits into volumeId and linkId.
   Document vs sheet is resolved with `filesystem info --json`, with a DOM fallback (which

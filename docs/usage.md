@@ -105,8 +105,9 @@ proton-drive-exporter --out ~/Exports/proton --only-docs   # Docs and Sheets onl
   browser window (in the container that window lives in the viewer, which opens in a tab only when
   you need to sign in; see [container.md](container.md#the-viewer)). Each document is opened in the real Proton editor
   (`https://docs.proton.me/doc?type=doc|sheet&mode=open&volumeId=...&linkId=...`), and the tool
-  clicks the document title menu, **Download**, and the chosen format. It clicks only once the
-  editor header is shown (Proton renders it after the document is decrypted) and the status area
+  clicks the document title menu, **Download**, and the chosen format. Sheets are exported through
+  the spreadsheet editor's own **File** menu (**File**, **Download**, then the format). It clicks
+  only once the editor header is shown (Proton renders it after the document is decrypted) and the status area
   says the document is end-to-end encrypted and in sync; an offline or sync-error state counts as a
   failed attempt.
 - One tab, one document at a time, a random pause between documents (`--pace`, default 2-5 s,
