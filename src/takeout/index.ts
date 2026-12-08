@@ -8,4 +8,5 @@ export * from './manifests.js';
 export * from './run.js';
 export * from './sharedWithMe.js';
 export * from './trash.js';
+export * from './retry.js';
 export * from './scoped.js';

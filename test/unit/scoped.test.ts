@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import type { RunProtonCli } from '../../src/preflight/probes.js';
+import { NotLoggedInError, type RunProtonCli } from '../../src/preflight/probes.js';
 import { assertAllowed } from '../../src/protonCli/allowlist.js';
 import { DOCS_SKIP_REASON, NodeEntitySchema } from '../../src/protonCli/manifest.js';
 import { parseStreamedJsonArray } from '../../src/protonCli/spawn.js';
 import { formatDryRunSummary, formatScopeTargets } from '../../src/report/summary.js';
 import { verifyExport } from '../../src/report/verify.js';
 import type { QueuedDocument } from '../../src/takeout/docsQueue.js';
+import type { Phase1Attempt } from '../../src/takeout/retry.js';
 import {
   ScopedDownloadError,
   buildScopedDownloadArgv,
@@ -418,6 +419,64 @@ describe('downloadScope and section manifests', () => {
       sleep: noSleep,
     });
   }
+
+  it('retries a failed target download, records every attempt, and goes on', async () => {
+    const result = await enumerated(['/my-files/pde-test/office', '/my-files/pde-test/README.txt']);
+    const calls: string[] = [];
+    const run: RunProtonCli = (_binary, argv, opts) => {
+      const remote = argv[6] as string;
+      calls.push(remote);
+      if (calls.length === 1) {
+        opts?.onStderr?.('request timed out\n');
+        return Promise.resolve({ code: 1, signal: null, stdout: '' });
+      }
+      return Promise.resolve({ code: 0, signal: null, stdout: '{}' });
+    };
+    const attempts: Phase1Attempt[] = [];
+    const sleeps: number[] = [];
+    await downloadScope('/bin/pd', tmp, result, {
+      run,
+      retry: {
+        retries: 3,
+        attempts,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          return Promise.resolve();
+        },
+      },
+    });
+    expect(calls).toEqual([
+      '/my-files/pde-test/office',
+      '/my-files/pde-test/office',
+      '/my-files/pde-test/README.txt',
+    ]);
+    expect(sleeps).toEqual([30_000]);
+    expect(result.targets.map((t) => t.status)).toEqual(['downloaded', 'downloaded']);
+    expect(attempts.map((a) => [a.command, a.target, a.attempt, a.outcome])).toEqual([
+      ['filesystem download', '/my-files/pde-test/office', 1, 'failed'],
+      ['filesystem download', '/my-files/pde-test/office', 2, 'succeeded'],
+      ['filesystem download', '/my-files/pde-test/README.txt', 1, 'succeeded'],
+    ]);
+  });
+
+  it('stops all downloads when the CLI is not logged in (no retry)', async () => {
+    const result = await enumerated(['/my-files/pde-test/office', '/my-files/pde-test/README.txt']);
+    let calls = 0;
+    const run: RunProtonCli = (_binary, _argv, opts) => {
+      calls += 1;
+      opts?.onStderr?.('You need to login first\n');
+      return Promise.resolve({ code: 1, signal: null, stdout: '' });
+    };
+    const attempts: Phase1Attempt[] = [];
+    await expect(
+      downloadScope('/bin/pd', tmp, result, {
+        run,
+        retry: { retries: 3, attempts, sleep: noSleep },
+      }),
+    ).rejects.toBeInstanceOf(NotLoggedInError);
+    expect(calls).toBe(1);
+    expect(attempts.map((a) => a.outcome)).toEqual(['not-logged-in']);
+  });
 
   it('downloads each target into the folder a full takeout would use, one at a time', async () => {
     const result = await enumerated(['/my-files/pde-test/office', '/my-files/pde-test/README.txt']);

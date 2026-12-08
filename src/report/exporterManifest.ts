@@ -9,6 +9,7 @@ import type { VersionInfo } from '../preflight/probes.js';
 import { isDocsSkippedItem } from '../protonCli/manifest.js';
 import type { DocsQueue, QueuedDocument } from '../takeout/docsQueue.js';
 import type { SectionManifests } from '../takeout/manifests.js';
+import type { Phase1Attempt } from '../takeout/retry.js';
 import type { TakeoutResult } from '../takeout/run.js';
 import type { SharedSummary } from '../takeout/sharedWithMe.js';
 import type { TrashSummary } from '../takeout/trash.js';
@@ -66,6 +67,11 @@ export interface ExporterManifest {
     sections: Phase1SectionSummary[];
     missingSectionManifests: string[];
     totals: { items: number; docsAndSheets: number; otherSkipped: number; errors: number };
+    /**
+     * Every run of `takeout run` or of a scoped `filesystem download` (more than one per command
+     * when `--phase1-retries` re-ran it). Optional, so the manifest version stays 1.
+     */
+    attempts?: Phase1Attempt[];
   } | null;
   /** `--include shared-with-me`; null when not selected. */
   sharedWithMe: SharedSummary | null;
@@ -254,6 +260,15 @@ export function withScopedPhase1(
     trash: manifest.trash,
     phase2: manifest.phase2,
   };
+}
+
+/** Copy of `manifest` with the phase 1 command runs recorded (no-op without phase 1). Pure. */
+export function withPhase1Attempts(
+  manifest: Readonly<ExporterManifest>,
+  attempts: readonly Phase1Attempt[],
+): ExporterManifest {
+  if (manifest.phase1 === null || attempts.length === 0) return { ...manifest };
+  return { ...manifest, phase1: { ...manifest.phase1, attempts: [...attempts] } };
 }
 
 /** Copy of `manifest` with `extra` appended to the phase 2 queue (uids already queued are skipped). */

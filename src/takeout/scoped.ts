@@ -2,7 +2,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { SCOPE_SECTIONS, type ScopeSection, type Section } from '../config.js';
-import type { RunProtonCli } from '../preflight/probes.js';
+import { NotLoggedInError, type RunProtonCli } from '../preflight/probes.js';
 import {
   NodeEntitySchema,
   SectionManifestSchema,
@@ -22,6 +22,7 @@ import { sleep as defaultSleep, type Sleep } from '../util/sleep.js';
 import { CLI_CALL_DELAY_MS, kindFromMediaType, type QueuedDocument } from './docsQueue.js';
 import { emptySummary, type DryRunReport, type DryRunSectionSummary } from './dryRun.js';
 import { nodeSize, type ListChildren } from './listing.js';
+import { retryingRun, type RetryingRunOptions } from './retry.js';
 import {
   addDocument,
   containerSegment,
@@ -418,6 +419,11 @@ export interface DownloadScopeOptions {
   /** Before each download: position among the targets to download. */
   onTarget?: (index: number, total: number) => void;
   signal?: AbortSignal;
+  /**
+   * Re-run a target's download after a non-zero exit or a spawn error (`retryingRun`). A run
+   * that looks not logged in throws `NotLoggedInError` and stops the remaining targets.
+   */
+  retry?: Omit<RetryingRunOptions, 'command' | 'target'>;
 }
 
 /** Targets `downloadScope` would download (resolved files and folders). Pure. */
@@ -437,7 +443,7 @@ export async function downloadScope(
   enumeration: ScopedEnumeration,
   options: DownloadScopeOptions = {},
 ): Promise<void> {
-  const run = options.run ?? runProtonCli;
+  const baseRun = options.run ?? runProtonCli;
   const todo = downloadableTargets(enumeration);
   for (const [index, target] of todo.entries()) {
     options.onTarget?.(index, todo.length);
@@ -456,6 +462,14 @@ export async function downloadScope(
       });
       continue;
     }
+    const run =
+      options.retry === undefined
+        ? baseRun
+        : retryingRun(baseRun, {
+            ...options.retry,
+            command: 'filesystem download',
+            target: target.path,
+          });
     try {
       await mkdir(localFolder, { recursive: true, mode: 0o700 });
       const result = await run(binary, argv, {
@@ -470,6 +484,7 @@ export async function downloadScope(
         target.error = `filesystem download exited with code ${String(result.code)}`;
       }
     } catch (error) {
+      if (error instanceof NotLoggedInError) throw error;
       target.status = 'failed';
       target.error = `${(error as Error).name}: ${(error as Error).message}`;
     }

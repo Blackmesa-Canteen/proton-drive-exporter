@@ -9,6 +9,7 @@ import {
   parseStreamedJsonArray,
   runProtonCli,
 } from '../protonCli/spawn.js';
+import { retryingRun, type RetryingRunOptions } from './retry.js';
 
 /** Sections `takeout run --include` accepts (docs/facts.md). */
 export const TAKEOUT_SECTIONS = [
@@ -122,6 +123,11 @@ export interface RunTakeoutOptions {
   signal?: AbortSignal;
   /** Clock, injectable for tests. */
   now?: () => Date;
+  /**
+   * Re-run `takeout run` after a non-zero exit or a spawn error (`retryingRun`); it resumes by
+   * itself. A run that looks not logged in throws `NotLoggedInError` instead.
+   */
+  retry?: Omit<RetryingRunOptions, 'command' | 'target'>;
 }
 
 export interface TakeoutResult {
@@ -142,7 +148,11 @@ export async function runTakeout(
   options: RunTakeoutOptions = {},
 ): Promise<TakeoutResult> {
   const argv = buildTakeoutArgv(outDir, sections);
-  const run = options.run ?? runProtonCli;
+  const baseRun = options.run ?? runProtonCli;
+  const run =
+    options.retry === undefined
+      ? baseRun
+      : retryingRun(baseRun, { ...options.retry, command: 'takeout run' });
   const now = options.now ?? (() => new Date());
   // File mtimes have coarse resolution on some file systems: allow two seconds of slack.
   const startedAt = new Date(now().getTime() - 2000);
