@@ -6,13 +6,15 @@
 #   ./pde --only-docs --limit 2
 #   ./pde --logout-after
 #
-# PDE_IMAGE       image to run (default ghcr.io/blackmesa-canteen/proton-drive-exporter:latest)
-# PDE_EXPORT_DIR  output folder on this machine (default ./proton-drive-export)
+# PDE_IMAGE         image to run (default ghcr.io/blackmesa-canteen/proton-drive-exporter:latest)
+# PDE_EXPORT_DIR    output folder on this machine (default ./proton-drive-export)
+# PDE_NO_AUTO_OPEN  1: do not open the browser viewer in a tab by itself
 #
 # See docs/container.md.
 set -euo pipefail
 
 readonly IMAGE="${PDE_IMAGE:-ghcr.io/blackmesa-canteen/proton-drive-exporter:latest}"
+readonly VIEWER_ROOT='http://127.0.0.1:6080/vnc.html'
 
 die() {
   printf 'pde: %s\n' "$*" >&2
@@ -63,10 +65,64 @@ else
   opts+=(--tmpfs '/tmp:rw,nosuid,nodev,noexec,mode=1777' -v "$export_dir:/data/export")
 fi
 
+# The viewer password is made here so the viewer tab can be opened with it (VNC passwords are at
+# most 8 characters). It goes to the container by name only (-e NAME), never on a command line.
+PDE_VIEWER_PASSWORD=''
+while ((${#PDE_VIEWER_PASSWORD} < 8)); do
+  PDE_VIEWER_PASSWORD+="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' || true)"
+done
+PDE_VIEWER_PASSWORD="${PDE_VIEWER_PASSWORD:0:8}"
+export PDE_VIEWER_PASSWORD
+opts+=(-e PDE_VIEWER_PASSWORD)
+
+# The password goes in the URL fragment, which noVNC 1.7.0 reads (app/webutil.js getConfigVar) and
+# the browser never sends to the server. Acceptable: it is a one-time password for a viewer that
+# only listens on 127.0.0.1. The entrypoint prints the same URL.
+viewer_url="${VIEWER_ROOT}?autoconnect=1&resize=scale#password=${PDE_VIEWER_PASSWORD}"
+
+# Opens the viewer in the default browser once it answers. Polls quietly, never reads the
+# container's output (with -t that is one merged pty stream).
+open_viewer_when_ready() {
+  local tries=1800 opener=''
+  case "$(uname -s)" in
+    Darwin) opener=open ;;
+    MINGW* | MSYS* | CYGWIN*) opener=start ;;
+    *) opener=xdg-open ;;
+  esac
+  command -v "$opener" >/dev/null 2>&1 || opener=''
+  # The engine binds the port first; a viewer left over from another run answers at once.
+  sleep 1
+  while ((tries-- > 0)); do
+    if curl -fsS -o /dev/null --max-time 2 "$VIEWER_ROOT" 2>/dev/null; then
+      if [[ -n "$opener" ]]; then
+        "$opener" "$viewer_url" </dev/null >/dev/null 2>&1 || opener=''
+      fi
+      if [[ -z "$opener" ]]; then printf '\npde: open the browser viewer: %s\n' "$viewer_url" >&2; fi
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+watcher=''
+# shellcheck disable=SC2329 # called from the EXIT trap
+stop_watcher() {
+  if [[ -n "$watcher" ]]; then kill "$watcher" 2>/dev/null || true; fi
+}
+if [[ "${PDE_NO_AUTO_OPEN:-0}" != 1 && "${PDE_SHELL:-0}" != 1 ]] && command -v curl >/dev/null 2>&1; then
+  opts+=(-e PDE_VIEWER_AUTO_OPEN=1)
+  trap stop_watcher EXIT
+  open_viewer_when_ready &
+  watcher=$!
+fi
+
 # Debugging only: a shell in the same container setup.
 if [[ "${PDE_SHELL:-0}" == 1 ]]; then opts+=(--entrypoint bash); fi
 
 # No arguments means a full export, as with the tool itself (the image's default is --help).
 if (($# == 0)) && [[ "${PDE_SHELL:-0}" != 1 ]]; then set -- --out /data/export; fi
 
-exec "$engine" "${opts[@]}" "$IMAGE" "$@"
+# Not exec: the watcher is stopped (EXIT trap) when the container ends.
+status=0
+"$engine" "${opts[@]}" "$IMAGE" "$@" || status=$?
+exit "$status"

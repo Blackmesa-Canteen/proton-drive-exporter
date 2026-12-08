@@ -88,8 +88,9 @@ ensure_logged_in() {
   local out
   if out="$(proton-drive filesystem list / --json 2>&1 >/dev/null)"; then return; fi
   if ! grep -qiE "$NOT_LOGGED_IN" <<<"$out"; then return; fi
-  log 'The official proton-drive CLI is not signed in. Open the URL below in your own browser'
-  log 'and sign in there; the export continues when that is done.'
+  log 'The official proton-drive CLI is not signed in; open the link below in your own browser.'
+  log "The official Proton CLI signs in once through Proton's own page (link below). This tool never"
+  log 'sees your password; the session stays in the pde-session volume on this machine.'
   proton-drive auth login
 }
 
@@ -115,9 +116,13 @@ start_display() {
 }
 
 start_viewer() {
-  local password
+  local password="${PDE_VIEWER_PASSWORD:-}" url
+  # scripts/pde makes the password so it can open the viewer tab with it; otherwise make one here.
   # VNC passwords are at most 8 characters.
-  password="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-8)"
+  if [[ ! "$password" =~ ^[A-Za-z0-9]{8}$ ]]; then
+    password="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-8)"
+  fi
+  unset PDE_VIEWER_PASSWORD
   x11vnc -storepasswd "$password" "$RUNTIME_DIR/vncpasswd" >/dev/null 2>&1
   # x11vnc listens on 127.0.0.1 inside the container only; websockify is the one published port.
   x11vnc -display "$X_DISPLAY" -localhost -rfbport "$VNC_PORT" -rfbauth "$RUNTIME_DIR/vncpasswd" \
@@ -127,9 +132,12 @@ start_viewer() {
     >"$RUNTIME_DIR/websockify.log" 2>&1 &
   PIDS+=("$!")
   wait_for 'the browser viewer (noVNC)' 15 curl -fsS -o /dev/null "http://127.0.0.1:$VIEWER_PORT/vnc.html"
+  # The same URL scripts/pde opens. noVNC 1.7.0 reads `password` from the fragment, which the
+  # browser never sends to the server; a one-time password for a loopback-only viewer.
+  url="http://127.0.0.1:${VIEWER_PORT}/vnc.html?autoconnect=1&resize=scale#password=${password}"
   # stderr, so that stdout stays clean JSON with --non-interactive.
   # The tool repeats this in its own prompts (PDE_BROWSER_HINT), so it is not only printed once.
-  export PDE_BROWSER_HINT="http://127.0.0.1:${VIEWER_PORT}/vnc.html?autoconnect=1 (password: ${password})"
+  export PDE_BROWSER_HINT="${url} (password: ${password})"
   printf '\nBrowser window: open %s\n\n' "$PDE_BROWSER_HINT" >&2
 }
 
