@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Entrypoint of the proton-drive-exporter container image. See docs/container.md.
+#
+# Every argument goes to proton-drive-exporter, with --out /data/export unless --out is given.
+# Before that, and only when needed:
+#   - the session store for the official CLI (gpg + pass) is set up on first use;
+#   - if the official CLI is not logged in, `proton-drive auth login` runs and prints Proton's
+#     sign-in URL to open in your own browser; the export continues once you have signed in;
+#   - if the run opens a browser, a virtual display and a web viewer start, and the viewer URL
+#     and password are printed once.
+# `viewer` as the only argument starts just the display and viewer (used to test the image).
+set -euo pipefail
+umask 077
+
+readonly APP=/app/dist/cli.js
+readonly EXPORT_DIR=/data/export
+readonly PROFILE_PARENT="${XDG_DATA_HOME:-/data/browser}/proton-drive-exporter"
+readonly X_DISPLAY="${DISPLAY:-:99}"
+# Chromium's window is 1288x1031 at +10+10 for the tool's 1280x900 viewport.
+readonly SCREEN=1320x1050x24
+readonly VNC_PORT=5900
+readonly VIEWER_PORT=6080
+# The official CLI prints "You need to login first" without a session (0.9.0); the rest mirrors
+# NOT_LOGGED_IN_PATTERNS in src/preflight/probes.ts.
+readonly NOT_LOGGED_IN='need to (log|sign) ?in|not (logged|signed) in|auth login|no (active |valid |saved |stored )?(session|credentials?)|session (has )?(expired|not found|is missing)|unauthori[sz]ed|not authenticated'
+
+RUNTIME_DIR=""
+PIDS=()
+
+log() { printf 'pde: %s\n' "$*" >&2; }
+die() {
+  log "$*"
+  exit 2
+}
+
+cleanup() {
+  local pid
+  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+  if [[ -n "$RUNTIME_DIR" ]]; then rm -rf "$RUNTIME_DIR"; fi
+  # gpg and pass start an agent on demand; stop it so nothing outlives the run.
+  if [[ -d "${GNUPGHOME:-}" ]]; then gpgconf --kill gpg-agent >/dev/null 2>&1 || true; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+private_dir() {
+  mkdir -p "$1"
+  chmod 0700 "$1"
+}
+
+# The official CLI keeps its session in `pass`, which needs a GPG key. There is no pinentry in a
+# container, so the key has no passphrase: key and ciphertext live in the same volume
+# (pde-session), and that volume is as sensitive as the session itself.
+ensure_session_store() {
+  local fpr out
+  case "${PROTON_DRIVE_CREDENTIALS_STORE:-}" in
+    pass) ;;
+    unsafe_file) die 'PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file stores the session in plaintext; refused.' ;;
+    *) die 'This image keeps the official CLI session in pass; PROTON_DRIVE_CREDENTIALS_STORE must be "pass".' ;;
+  esac
+  : "${GNUPGHOME:?}" "${PASSWORD_STORE_DIR:?}" "${PROTON_DRIVE_CACHE_DIR:?}"
+  private_dir "$(dirname "$GNUPGHOME")"
+  private_dir "$GNUPGHOME"
+  private_dir "$PROTON_DRIVE_CACHE_DIR"
+  if [[ -f "$PASSWORD_STORE_DIR/.gpg-id" ]]; then return; fi
+  if ! gpg --batch --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec:'; then
+    if ! out="$(gpg --batch --pinentry-mode loopback --passphrase '' \
+      --quick-gen-key 'proton-drive-exporter container session <pde@localhost>' \
+      default default never 2>&1)"; then
+      printf '%s\n' "$out" >&2
+      die "could not create the GPG key for the session store in $GNUPGHOME"
+    fi
+  fi
+  fpr="$(gpg --batch --list-secret-keys --with-colons 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+  [[ -n "$fpr" ]] || die "could not read the GPG key fingerprint from $GNUPGHOME"
+  if ! out="$(pass init "$fpr" 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    die "could not set up the session store in $PASSWORD_STORE_DIR"
+  fi
+  chmod 0700 "$PASSWORD_STORE_DIR"
+}
+
+# Read-only check with the same command as the tool's preflight. Only a clear "not logged in"
+# starts a login; any other failure (network, ...) is left to the tool's preflight to report.
+ensure_logged_in() {
+  local out
+  if out="$(proton-drive filesystem list / --json 2>&1 >/dev/null)"; then return; fi
+  if ! grep -qiE "$NOT_LOGGED_IN" <<<"$out"; then return; fi
+  log 'The official proton-drive CLI is not signed in. Open the URL below in your own browser'
+  log 'and sign in there; the export continues when that is done.'
+  proton-drive auth login
+}
+
+wait_for() {
+  # wait_for <description> <seconds> <command...>
+  local what="$1" tries=$(($2 * 10))
+  shift 2
+  while ! "$@" >/dev/null 2>&1; do
+    tries=$((tries - 1))
+    if ((tries <= 0)); then die "$what did not start"; fi
+    sleep 0.1
+  done
+}
+
+start_display() {
+  RUNTIME_DIR="$(mktemp -d /tmp/pde.XXXXXX)"
+  local num="${X_DISPLAY#:}"
+  num="${num%%.*}"
+  rm -f "/tmp/.X${num}-lock" "/tmp/.X11-unix/X${num}"
+  Xvfb "$X_DISPLAY" -screen 0 "$SCREEN" -nolisten tcp -dpi 96 >"$RUNTIME_DIR/xvfb.log" 2>&1 &
+  PIDS+=("$!")
+  wait_for 'the virtual display (Xvfb)' 10 test -S "/tmp/.X11-unix/X${num}"
+}
+
+start_viewer() {
+  local password
+  # VNC passwords are at most 8 characters.
+  password="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-8)"
+  x11vnc -storepasswd "$password" "$RUNTIME_DIR/vncpasswd" >/dev/null 2>&1
+  # x11vnc listens on 127.0.0.1 inside the container only; websockify is the one published port.
+  x11vnc -display "$X_DISPLAY" -localhost -rfbport "$VNC_PORT" -rfbauth "$RUNTIME_DIR/vncpasswd" \
+    -forever -shared -norc -noxdamage -quiet >"$RUNTIME_DIR/x11vnc.log" 2>&1 &
+  PIDS+=("$!")
+  websockify --web /usr/share/novnc "0.0.0.0:$VIEWER_PORT" "127.0.0.1:$VNC_PORT" \
+    >"$RUNTIME_DIR/websockify.log" 2>&1 &
+  PIDS+=("$!")
+  wait_for 'the browser viewer (noVNC)' 15 curl -fsS -o /dev/null "http://127.0.0.1:$VIEWER_PORT/vnc.html"
+  # stderr, so that stdout stays clean JSON with --non-interactive.
+  printf '\nBrowser window: open http://127.0.0.1:%s/vnc.html?autoconnect=1 (password: %s)\n\n' \
+    "$VIEWER_PORT" "$password" >&2
+}
+
+# has_flag <flag...> -- <args...>: true if any arg equals one of the flags.
+has_flag() {
+  local -a flags=()
+  while (($# > 0)) && [[ "$1" != -- ]]; do
+    flags+=("$1")
+    shift
+  done
+  shift
+  local arg flag
+  for arg in "$@"; do
+    for flag in "${flags[@]}"; do [[ "$arg" == "$flag" ]] && return 0; done
+  done
+  return 1
+}
+
+main() {
+  if [[ "$*" == viewer ]]; then
+    start_display
+    start_viewer
+    log 'Viewer only; stop the container to end it.'
+    wait -n "${PIDS[@]}"
+    return
+  fi
+
+  local args=("$@") arg
+  local has_out=0
+  for arg in "$@"; do
+    case "$arg" in --out | --out=*) has_out=1 ;; esac
+  done
+  if ((!has_out)); then args=(--out "$EXPORT_DIR" "${args[@]}"); fi
+
+  if ! has_flag -h --help -V --version --verify -- "$@"; then
+    ensure_session_store
+    private_dir "$PROFILE_PARENT"
+    # --only-docs skips the tool's preflight and never needs the official CLI's session.
+    if ! has_flag --only-docs -- "$@"; then ensure_logged_in; fi
+  fi
+
+  if ! has_flag -h --help -V --version --verify --dry-run --skip-docs --headless -- "$@"; then
+    start_display
+    start_viewer
+  fi
+
+  node "$APP" "${args[@]}"
+}
+
+main "$@"

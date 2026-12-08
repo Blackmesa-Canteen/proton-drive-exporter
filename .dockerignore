@@ -1,0 +1,20 @@
+# Build context for Containerfile (podman reads .containerignore, docker reads .dockerignore;
+# .containerignore is a symlink to this file).
+.git
+.github
+node_modules
+dist
+coverage
+test
+test-results
+playwright-report
+blob-report
+export
+exports
+proton-drive-export
+_errors
+docs
+*.md
+*.log
+.env
+.env.*

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# pde: run proton-drive-exporter in a container (podman or docker). Every argument goes to the
+# tool unchanged, for example:
+#
+#   ./pde --dry-run
+#   ./pde --only-docs --limit 2
+#   ./pde --logout-after
+#
+# PDE_IMAGE       image to run (default ghcr.io/blackmesa-canteen/proton-drive-exporter:latest)
+# PDE_EXPORT_DIR  output folder on this machine (default ./proton-drive-export)
+#
+# See docs/container.md.
+set -euo pipefail
+
+readonly IMAGE="${PDE_IMAGE:-ghcr.io/blackmesa-canteen/proton-drive-exporter:latest}"
+
+die() {
+  printf 'pde: %s\n' "$*" >&2
+  exit 2
+}
+
+if command -v podman >/dev/null 2>&1; then
+  engine=podman
+elif command -v docker >/dev/null 2>&1; then
+  engine=docker
+else
+  die 'install podman or Docker first'
+fi
+
+export_dir="${PDE_EXPORT_DIR:-$PWD/proton-drive-export}"
+mkdir -p "$export_dir"
+chmod 0700 "$export_dir"
+export_dir="$(cd "$export_dir" && pwd -P)"
+# podman relabels the folder for SELinux (:Z); never do that to a home or system folder.
+case "$export_dir" in
+  / | /home | /root | /usr* | /etc* | /var | /boot* | "$(cd "$HOME" && pwd -P)")
+    die "refusing to use $export_dir as the export folder; set PDE_EXPORT_DIR to a dedicated folder"
+    ;;
+esac
+
+for volume in pde-session pde-browser; do
+  "$engine" volume inspect "$volume" >/dev/null 2>&1 || "$engine" volume create "$volume" >/dev/null
+done
+
+opts=(run --rm -i
+  --security-opt no-new-privileges
+  --cap-drop ALL
+  --read-only
+  --shm-size 1g
+  -p 127.0.0.1:6080:6080
+  -v pde-session:/data/session
+  -v pde-browser:/data/browser)
+if [[ -t 0 && -t 1 ]]; then opts+=(-t); fi
+
+if [[ "$engine" == podman ]]; then
+  # Container user 1000 is you on the host, so exported files belong to you. podman mounts a
+  # tmpfs on /tmp, /run and /var/tmp by itself when the root file system is read-only.
+  opts+=('--userns=keep-id:uid=1000,gid=1000')
+  label=''
+  if [[ -e /sys/fs/selinux/enforce ]]; then label=':Z'; fi
+  opts+=(-v "$export_dir:/data/export$label")
+else
+  opts+=(--tmpfs '/tmp:rw,nosuid,nodev,noexec,mode=1777' -v "$export_dir:/data/export")
+fi
+
+# Debugging only: a shell in the same container setup.
+if [[ "${PDE_SHELL:-0}" == 1 ]]; then opts+=(--entrypoint bash); fi
+
+# No arguments means a full export, as with the tool itself (the image's default is --help).
+if (($# == 0)) && [[ "${PDE_SHELL:-0}" != 1 ]]; then set -- --out /data/export; fi
+
+exec "$engine" "${opts[@]}" "$IMAGE" "$@"
