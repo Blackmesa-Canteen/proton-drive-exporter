@@ -6,6 +6,23 @@
 /** Non-interactive progress lines are printed at most this often (plus once on completion). */
 export const PROGRESS_INTERVAL_MS = 5_000;
 
+/** Columns of a spinner line besides its message: frame and two spaces, up to three dots. */
+const SPINNER_CHROME = 6;
+
+/**
+ * Shortens a spinner message so the whole line fits on one terminal row, dropping whole
+ * `, `-separated parts from the end where it can. @clack/prompts 1.9.0 counts the rows of the
+ * message alone when it redraws, so a line that wraps only because of the frame and the dots
+ * leaves a stale row behind at every redraw. Unknown width: unchanged. Pure.
+ */
+export function fitSpinnerMessage(message: string, columns: number | undefined): string {
+  if (columns === undefined || columns <= 0) return message;
+  const room = Math.max(1, columns - SPINNER_CHROME - 1);
+  if (message.length <= room) return message;
+  const cut = message.lastIndexOf(', ', room);
+  return cut > 0 ? message.slice(0, cut) : message.slice(0, room).trimEnd();
+}
+
 /** `65_000` → `1 min 05 s`. */
 export function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
