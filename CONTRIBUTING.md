@@ -20,7 +20,9 @@ and a test proving the guarantee still holds.
 
 ## Development setup
 
-Requirements: Node.js 22 LTS or newer (see `.nvmrc`) and pnpm through Corepack.
+Requirements: Node.js 22.12 or newer (`.nvmrc` names the version CI and the image use) and the
+pnpm version pinned in `package.json` (`packageManager`). Node 25 and newer no longer ship
+Corepack, so install pnpm with npm:
 
 ```sh
 npm install -g pnpm@12   # the exact version is pinned in package.json (packageManager)
@@ -52,7 +54,11 @@ access there.
 ## Dependencies
 
 Keep them few and widely used. Versions are pinned exactly (`pnpm add --save-exact`) and the
-lockfile is committed. Explain any new dependency in the pull request.
+lockfile is committed; CI installs with `--frozen-lockfile`. Explain any new dependency in the
+pull request. `pnpm-workspace.yaml` sets a minimum release age of 3 days: pnpm refuses to resolve
+a version published more recently, which blocks the window in which compromised releases usually
+live. Do not add exclusions; wait instead. Dependabot proposes updates weekly and CI audits the
+locked tree (`pnpm audit`).
 
 ## Commits and pull requests
 
@@ -71,12 +77,17 @@ Bugs: open an issue with steps to reproduce, without personal data. Security iss
 
 By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Dependencies
+## Releases (maintainer)
 
-All dependencies are pinned to exact versions. `pnpm-workspace.yaml` sets a minimum release
-age of 3 days: pnpm refuses to resolve a version published more recently, which blocks the
-window in which compromised releases usually live. Do not add exclusions; wait instead.
-Dependabot proposes updates weekly and CI audits the locked tree.
+1. In one pull request: set `version` in `package.json` and `readonly PDE_VERSION=` in
+   `scripts/pde` to the new version (CI fails if they differ), and move the `Unreleased`
+   section of `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` with a new empty `Unreleased` above it.
+2. After it is merged, tag that commit `vX.Y.Z` (signed: `git tag -s`) and push the tag.
+3. `release.yml` checks both versions against the tag, attaches the npm tarball, the SBOM,
+   `pde` and `SHA256SUMS.txt` to the GitHub release with build attestations, and publishes to
+   npm; `container-image.yml` pushes and signs `ghcr.io/blackmesa-canteen/proton-drive-exporter:X.Y.Z`.
+4. Check the release page, `gh attestation verify pde --repo Blackmesa-Canteen/proton-drive-exporter`
+   and `cosign verify` of the image (see `docs/container.md`).
 
 ## AI agents
 

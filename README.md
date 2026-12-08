@@ -23,19 +23,29 @@ real Proton web editor, one document at a time, with the same clicks you would m
 - **Read-only toward your account.** Only read-only official CLI commands can run, and in the
   editor only the Download menu is clicked. Enforced in code and covered by tests.
 - **Never sees your password, tokens or cookies.** You log in with Proton's own sign-in pages.
-- **Talks only to Proton.** No telemetry; the browser blocks every request outside `proton.me`.
+- **Talks only to Proton.** No telemetry; the browser blocks every page request outside `proton.me`.
 
 ## Install
 
-**Container (recommended).** Install [podman](https://podman.io/) or Docker, then:
+**Container (recommended).** Install [podman](https://podman.io/) or Docker, then download the
+wrapper script `pde` from a [release](https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases)
+(never from a branch, which can change under you) and check it against the release's checksums:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Blackmesa-Canteen/proton-drive-exporter/main/scripts/pde
-chmod +x pde        # or clone the repository and use scripts/pde
+v=0.1.0   # the release you want
+base="https://github.com/Blackmesa-Canteen/proton-drive-exporter/releases/download/v$v"
+curl -fsSLO "$base/pde" && curl -fsSLO "$base/SHA256SUMS.txt"
+grep '  pde$' SHA256SUMS.txt | sha256sum -c -   # macOS: ... | shasum -a 256 -c -
+chmod +x pde
 ./pde --dry-run
 ```
 
-The image includes the official CLI and the browser. Details: [docs/container.md](docs/container.md).
+Each `pde` runs the container image of its own release
+(`ghcr.io/blackmesa-canteen/proton-drive-exporter:<version>`); `PDE_IMAGE` overrides that. With
+the GitHub CLI, `gh attestation verify pde --repo Blackmesa-Canteen/proton-drive-exporter` also
+proves the file was built by this repository's release workflow. The image includes the official
+CLI and the browser. Details, image signature check and building the image yourself:
+[docs/container.md](docs/container.md).
 
 **Node.js 22 or newer** (not on npm yet; from a checkout). Install the official
 [`proton-drive` CLI](https://proton.me/support/drive-cli) yourself and run `proton-drive auth login`
