@@ -386,8 +386,21 @@ describe('runExport (non-interactive, fake CLI)', () => {
     expect(manifest.phase2.status).toBe('completed');
     expect(manifest.phase2.report?.exported).toEqual([exported]);
     expect(manifest.phase2.queue).toHaveLength(3);
+    // Takeout's skipped items have no time: `filesystem info` (the kind lookup) supplies it.
+    expect(docs.calls[0]?.queue.map((d) => d.modifiedAt)).toEqual([
+      '2026-12-07T02:19:00.000Z',
+      '2026-12-07T02:19:00.000Z',
+      '2026-12-07T02:19:00.000Z',
+    ]);
     expect(JSON.parse(stdout.join(''))).toEqual(manifest);
     expect(stderr.join('')).toContain('Phase 2 summary:');
+    // The receipt lists the exported file and says where it is.
+    const receipt = await readFile(path.join(tmp, 'out', 'report.md'), 'utf8');
+    expect(receipt).toContain('| `my-files/Notes/Meeting notes.docx` | docx |');
+    expect(receipt).toContain('Run the same command again (`proton-drive-exporter --out');
+    expect(stderr.join('')).toContain(
+      `Receipt (what was exported, skipped or failed, and why): ${path.join(tmp, 'out', 'report.md')}`,
+    );
     expect(stderr.join('')).toContain(
       `Downloads are written unencrypted to ${path.join(tmp, 'out')}.`,
     );
@@ -411,8 +424,13 @@ describe('runExport (non-interactive, fake CLI)', () => {
 
     const run = fakeCli();
     const docs = stubDocs(report());
+    stderr.length = 0;
     await runExport(config({ onlyDocs: true }), { run, runDocsExport: docs });
     expect(run.calls).toEqual([]);
+    // The earlier run is summarised in one line before anything else happens.
+    expect(stderr.join('')).toMatch(
+      /^Previous run found \(finished \d{4}-\d\d-\d\d \d\d:\d\d UTC; phase 2: 3 Docs\/Sheets queued\): continuing, already exported files are skipped\.$/m,
+    );
     expect(docs.calls[0]?.queue).toEqual(before.phase2.queue);
     const after = await readManifest();
     expect(after.phase1).toEqual(before.phase1);
@@ -1068,6 +1086,10 @@ describe('runExport (non-interactive, fake CLI)', () => {
     expect(result.phase1.missing).toBeGreaterThan(0);
     expect(stderr.join('')).toContain('Verify finished with problems.');
     expect(process.exitCode).toBe(1);
+    const receipt = await readFile(path.join(tmp, 'out', 'report.md'), 'utf8');
+    expect(receipt).toContain('## Verification');
+    expect(receipt).toContain('### Problems');
+    expect(receipt).not.toContain('Run the same command again (');
 
     process.exitCode = undefined;
     await runExport(config({ verify: true, out: path.join(tmp, 'nothing-here') }), { run });

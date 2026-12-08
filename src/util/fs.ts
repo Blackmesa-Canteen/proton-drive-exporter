@@ -34,3 +34,16 @@ export function writeJsonAtomicSync(file: string, data: unknown): void {
     throw error;
   }
 }
+
+/** Writes `text` to `file` atomically (temporary file, then rename), mode 0600. */
+export async function writeTextAtomic(file: string, text: string): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(temp, text, { mode: 0o600, flag: 'wx' });
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}

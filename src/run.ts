@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import { cancel, confirm, isCancel, log, note, outro, spinner } from '@clack/prompts';
+import { cancel, confirm, isCancel, log, multiselect, note, outro, spinner } from '@clack/prompts';
 
 import { ignoredIncludes, type ExportConfig } from './config.js';
 import {
@@ -27,9 +27,11 @@ import { ProtonCliSession, createSessionRunner, type OpenCliShell } from './prot
 import { runProtonCli } from './protonCli/spawn.js';
 import {
   DRY_RUN_FILE,
+  EXPORTER_MANIFEST_FILE,
   ExporterManifestReadError,
   buildExporterManifest,
   phase2StatusOf,
+  readExporterManifest,
   readQueueSource,
   withMoreQueued,
   withPhase1Attempts,
@@ -39,6 +41,8 @@ import {
   type ExporterManifest,
 } from './report/exporterManifest.js';
 import { startPhase2Checkpoints } from './report/phase2Checkpoints.js';
+import { formatPreviousRun, previousRunLine, readPreviousRun } from './report/previousRun.js';
+import { writeReceipt } from './report/receipt.js';
 import {
   formatDryRunSummary,
   formatPhase1Summary,
@@ -105,6 +109,15 @@ import {
 import { equivalentCommand } from './tui/command.js';
 import { isInteractive } from './tui/interactive.js';
 import {
+  initialPickerSelection,
+  pickerListing,
+  pickerOptions,
+  selectionToConfig,
+  shouldOfferPicker,
+  type PickerOption,
+  type PickerValue,
+} from './tui/picker.js';
+import {
   LOGIN_NEEDS_HEADED_MESSAGE,
   loginPrompt,
   phase2BrowserNotes,
@@ -162,6 +175,15 @@ interface Ui {
   json(data: unknown): void;
   /** `initial`: the preselected answer (default yes). Non-interactive: always true. */
   confirm(message: string, yes?: string, no?: string, initial?: boolean): Promise<boolean>;
+  /**
+   * Multi-select (at least one item). Undefined when cancelled. Non-interactive: `initial`, never
+   * a prompt.
+   */
+  pick(
+    message: string,
+    options: readonly PickerOption[],
+    initial: readonly PickerValue[],
+  ): Promise<PickerValue[] | undefined>;
   done(message: string): void;
   fail(message: string): void;
 }
@@ -253,6 +275,16 @@ const interactiveUi: Ui = {
     });
     return !isCancel(answer) && answer;
   },
+  async pick(message, options, initial) {
+    const answer = await multiselect<PickerValue>({
+      message,
+      options: options.map((option) => ({ ...option })),
+      initialValues: [...initial],
+      required: true,
+      maxItems: 15,
+    });
+    return isCancel(answer) ? undefined : answer;
+  },
   done: (message) => outro(message),
   fail: (message) => cancel(message),
 };
@@ -315,6 +347,7 @@ function nonInteractiveUi(clock: () => number): Ui {
     summary: (title, lines) => writeErr([`${title}:`, ...lines].join('\n')),
     json: (data) => process.stdout.write(`${JSON.stringify(data, null, 2)}\n`),
     confirm: () => Promise.resolve(true),
+    pick: (_message, _options, initial) => Promise.resolve([...initial]),
     done: (message) => writeErr(message),
     fail: (message) => writeErr(`proton-drive-exporter: ${message}`),
   };
@@ -354,6 +387,8 @@ interface Ctx {
   clock: () => number;
   /** The CLI shell is not tried again once it failed in this run; the warning shows once. */
   cliShell: { disabled: boolean; warned: boolean };
+  /** `--path` folders of the previous run in this output folder (preselected by the picker). */
+  previousScope?: string[];
 }
 
 function sleepOpt(deps: RunDeps): { sleep?: Sleep } {
@@ -1166,6 +1201,7 @@ async function afterPhase1(
   }
   const verified = await verifyAfterRun(ctx, final, binary);
   ui.json(verified !== undefined ? { ...final, verify: verified } : final);
+  await receiptStage(ctx, final, verified, true);
   if (exportedAnything(final)) ui.info(unencryptedFilesLine(config.outDir));
   if (final.phase2.report === null) {
     ui.done(queued > 0 ? queuedLine(queued) : 'Export finished: no Docs or Sheets to export.');
@@ -1290,6 +1326,8 @@ async function verifyStage(ctx: Ctx): Promise<void> {
   }
   const report = await runVerification(ctx, null);
   ui.json(report);
+  const manifest = await readExporterManifest(config.outDir).catch(() => null);
+  await receiptStage(ctx, manifest, report, false);
   ui.done(
     verifyPassed(report) ? 'Verify finished: no problems found.' : 'Verify finished with problems.',
   );
@@ -1330,6 +1368,114 @@ async function verifyAfterRun(
 }
 
 /**
+ * `report.md` in the output folder (src/report/receipt.ts), and one line saying where it is. A
+ * failed write is a warning, not an error of the run. `withCommand`: the receipt names the command
+ * that repeats this run (not for `--verify`, which exports nothing).
+ */
+async function receiptStage(
+  ctx: Ctx,
+  manifest: Readonly<ExporterManifest> | null,
+  verify: VerifyReport | undefined,
+  withCommand: boolean,
+): Promise<void> {
+  const { config, ui } = ctx;
+  try {
+    const file = await writeReceipt({
+      generatedAt: ctx.now(),
+      toolVersion: TOOL_VERSION,
+      outDir: config.outDir,
+      manifest,
+      ...(verify !== undefined ? { verify } : {}),
+      ...(withCommand ? { command: equivalentCommand(config) } : {}),
+    });
+    ui.info(`Receipt (what was exported, skipped or failed, and why): ${file}`);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'error';
+    ui.warn(`Could not write report.md into the output folder (${code}).`);
+  }
+}
+
+/**
+ * Start of a run in an output folder that already holds exporter-manifest.json: what the previous
+ * run did, then (interactive) "Continue this export?", default Yes. Non-interactive runs print one
+ * line and continue. Returns false when the user stopped.
+ */
+async function previousRunStage(ctx: Ctx): Promise<boolean> {
+  const { config, ui } = ctx;
+  const previous = await readPreviousRun(config.outDir);
+  if (previous === null) return true;
+  if (previous === 'unreadable') {
+    ui.warn(
+      `${EXPORTER_MANIFEST_FILE} in the output folder could not be read; no summary of the ` +
+        'previous run.',
+    );
+    return true;
+  }
+  if (previous.scope !== undefined) ctx.previousScope = [...previous.scope];
+  if (!ui.interactive) {
+    ui.info(previousRunLine(previous));
+    return true;
+  }
+  ui.summary('Previous run', formatPreviousRun(previous, getSymbols()));
+  if (await ui.confirm('Continue this export?', undefined, undefined, true)) return true;
+  ui.done(
+    'Stopped: nothing was changed. For a separate export, choose another output folder (--out).',
+  );
+  return false;
+}
+
+/**
+ * Interactive folder picker (no `--path`, no `--include`): lists the top level of /my-files and
+ * /devices (one read-only call each, through the CLI shell) and lets the user tick folders,
+ * devices and whole sections. Returns the configuration to run with, or undefined when the user
+ * cancelled. If /my-files cannot be listed, the defaults stay, with a warning.
+ */
+async function pickerStage(ctx: Ctx, binary: string): Promise<ExportConfig | undefined> {
+  const { ui, deps } = ctx;
+  let listed: { myFiles: unknown[]; devices: unknown[]; devicesFailed: boolean };
+  try {
+    listed = await withListingRunner(ctx, (run) =>
+      ui.task('Listing the top level of My files and your devices', async () => {
+        const lister = pacedLister(createCliLister(binary, run), sleepOpt(deps));
+        const myFiles = await lister.list('/my-files');
+        try {
+          return { myFiles, devices: await lister.list('/devices'), devicesFailed: false };
+        } catch {
+          return { myFiles, devices: [], devicesFailed: true };
+        }
+      }),
+    );
+  } catch (error) {
+    ctx.logger.debug({ error: String(error) }, 'picker listing failed');
+    ui.warn(
+      'Could not list your folders, so there is nothing to pick from: exporting the default ' +
+        'sections (my-files, devices, photos). Use --path to export single folders.',
+    );
+    return ctx.config;
+  }
+  const listing = pickerListing(listed.myFiles, listed.devices);
+  if (listed.devicesFailed) {
+    ui.warn('Your devices could not be listed; "Devices (all)" still exports all of them.');
+  }
+  if (listing.skipped > 0) {
+    ui.info(
+      `${listing.skipped} entries cannot be picked one by one (unreadable or unusable names); ` +
+        'the whole sections still include them.',
+    );
+  }
+  const options = pickerOptions(listing);
+  let initial = initialPickerSelection(options, ctx.previousScope);
+  for (;;) {
+    const picked = await ui.pick('What should be exported?', options, initial);
+    if (picked === undefined) return undefined;
+    const result = selectionToConfig(picked, ctx.config);
+    if (result.ok) return result.config;
+    ui.warn(result.error);
+    initial = picked;
+  }
+}
+
+/**
  * Entry point. `--verify` only checks files on disk. `--only-docs` skips preflight and phase 1 and
  * reads the queue from exporter-manifest.json (or dry-run.json). Otherwise: preflight, then either
  * the dry run (list, no downloads) or phase 1 (takeout, or with `--path` only the given folders
@@ -1349,7 +1495,8 @@ export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promi
   const echoCommand = () => {
     if (!base.interactive || echoed) return;
     echoed = true;
-    base.summary('The same run without prompts', [equivalentCommand(config)]);
+    // The picker may have changed the configuration: echo what actually ran.
+    base.summary('The same run without prompts', [equivalentCommand(ctx.config)]);
   };
   const ui: Ui = {
     ...base,
@@ -1378,36 +1525,22 @@ export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promi
   try {
     if (config.verify) {
       await verifyStage(ctx);
+    } else if (!config.dryRun && !(await previousRunStage(ctx))) {
+      // Stopped at "Continue this export?": nothing was changed.
     } else if (config.onlyDocs) {
       await onlyDocsStage(ctx);
     } else {
       const preflight = await preflightStage(ctx);
       binary = preflight.binary;
-      const ignored = ignoredIncludes(config);
-      if (ignored.length > 0) {
-        ui.warn(
-          `--path limits the run to the given folders: --include ${ignored.join(', ')} is ` +
-            `ignored${config.include.includes('trash') ? ' (the trash inventory still runs)' : ''}.`,
-        );
-      }
-      const scoped = config.paths.length > 0;
-      if (config.dryRun) {
-        await dryRunStage(ctx, preflight.binary);
-      } else {
-        let manifest = scoped
-          ? await scopedStage(ctx, preflight.report, preflight.binary)
-          : await takeoutStage(ctx, preflight.report, preflight.binary);
-        if (manifest !== undefined) {
-          if (!scoped && config.include.includes('shared-with-me')) {
-            manifest = await sharedStage(ctx, preflight.binary, manifest);
-          }
-          if (config.include.includes('trash')) {
-            manifest = await trashStage(ctx, preflight.binary, manifest);
-          }
-          await writeExporterManifest(config.outDir, manifest);
-          await afterPhase1(ctx, manifest, preflight.binary);
+      if (shouldOfferPicker(config, ui.interactive)) {
+        const picked = await pickerStage(ctx, preflight.binary);
+        if (picked === undefined) {
+          ui.done('Cancelled: nothing was exported.');
+          return;
         }
+        ctx.config = picked;
       }
+      await exportStages(ctx, preflight);
     }
   } catch (error) {
     if (!(error instanceof RunAbortedError)) throw error;
@@ -1415,5 +1548,38 @@ export async function runExport(config: ExportConfig, deps: RunDeps = {}): Promi
   } finally {
     if (config.logoutAfter) await logoutStage(ctx, binary);
     echoCommand();
+  }
+}
+
+/** After the preflight (and the picker): the dry run, or phase 1 and what follows it. */
+async function exportStages(
+  ctx: Ctx,
+  preflight: Awaited<ReturnType<typeof preflightStage>>,
+): Promise<void> {
+  const { config, ui } = ctx;
+  const ignored = ignoredIncludes(config);
+  if (ignored.length > 0) {
+    ui.warn(
+      `--path limits the run to the given folders: --include ${ignored.join(', ')} is ` +
+        `ignored${config.include.includes('trash') ? ' (the trash inventory still runs)' : ''}.`,
+    );
+  }
+  const scoped = config.paths.length > 0;
+  if (config.dryRun) {
+    await dryRunStage(ctx, preflight.binary);
+  } else {
+    let manifest = scoped
+      ? await scopedStage(ctx, preflight.report, preflight.binary)
+      : await takeoutStage(ctx, preflight.report, preflight.binary);
+    if (manifest !== undefined) {
+      if (!scoped && config.include.includes('shared-with-me')) {
+        manifest = await sharedStage(ctx, preflight.binary, manifest);
+      }
+      if (config.include.includes('trash')) {
+        manifest = await trashStage(ctx, preflight.binary, manifest);
+      }
+      await writeExporterManifest(config.outDir, manifest);
+      await afterPhase1(ctx, manifest, preflight.binary);
+    }
   }
 }

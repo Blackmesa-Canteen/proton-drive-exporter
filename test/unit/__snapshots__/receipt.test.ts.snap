@@ -1,0 +1,94 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`receipt (report.md) > matches the snapshot: counts, every path with its reason, verification, limitations 1`] = `
+"# Proton Drive export receipt
+
+What this export contains, what was skipped or failed and why. The files listed here are stored unencrypted in this folder; keep it on an encrypted disk.
+
+## Run
+
+- Receipt written: 2026-12-08 10:23 UTC
+- Tool: proton-drive-exporter 0.1.0
+- Official Proton Drive CLI: 0.9.0 (SDK 0.22.2), checksum verified
+- Export started: 2026-12-08 10:00 UTC
+- Output folder: \`/home/me/proton-drive-export\`
+- Scope (only these folders): \`/my-files/Projects\`, \`/my-files/Notes\`
+- Also: trash inventory
+
+## Files (official CLI)
+
+Status: completed with errors (2026-12-08 10:00 UTC to 2026-12-08 10:09 UTC, official CLI 0.9.0).
+
+| Section | Files exported | Docs/Sheets (see below) | Skipped | Errors |
+| --- | ---: | ---: | ---: | ---: |
+| my-files | 40 | 5 | 0 | 1 |
+| **Total** | 40 | 5 | 0 | 1 |
+
+Size check after the download: 40 files compared with the size declared to Proton, 0 differ, 0 missing.
+
+Trash inventory (nothing downloaded): /trash 3 items (\`trash/inventory.json\`), /photos-trash could not be listed (\`photos-trash/inventory.json\`).
+
+### Errors
+
+- \`my-files/Projects/big.iso\`: Network error
+
+### Skipped by the official CLI
+
+- \`my-files/Projects/odd\`: Not a file.
+
+## Docs and Sheets (Proton web editor)
+
+Status: completed with errors; 5 Docs/Sheets queued.
+
+### Exported (2)
+
+| File | Format |
+| --- | --- |
+| \`my-files/Projects/Plan-1.docx\` | docx |
+| \`my-files/Notes/Broken \\| pipe.docx\` | docx |
+
+### Re-exported: changed in Proton (1)
+
+- \`my-files/Projects/Plan-1.docx\`; the earlier export \`my-files/Projects/Plan.docx\` is kept
+
+### Skipped (2)
+
+- \`my-files/Projects/Budget\` (xlsx): already exported (resumed): \`my-files/Projects/Budget.xlsx\`
+- \`my-files/Old/Trashed note\`: in the trash
+
+### Failed (1)
+
+- \`vol~x\` (docx): EditorStepError: no download within 120 s (timeout) (3 attempts)
+
+1 Doc/Sheet not attempted: run again to continue.
+
+1 error screenshot in \`_errors/\` (they may show document content).
+
+## Verification
+
+Verified 2026-12-08 10:22 UTC:
+
+- Files: 40 present, 0 mismatch, 0 missing (38 compared by SHA-1, 2 checked for existence only)
+- Docs/Sheets: 2 ok, 0 mismatch, 1 missing
+
+> Files are compared with the SHA-1 the uploading app declared to Proton (independent of the official CLI that downloaded them).
+> Docs and Sheets are compared with the checksum recorded at download time; they cannot be compared with Proton's copy, because the editor converts them on export.
+
+### Problems (1)
+
+- missing: \`my-files/Projects/Gone.docx\` (file not found)
+
+## Limitations
+
+- Docs and Sheets are exported as the Proton editor converts them (docx, xlsx, ...): headers and footers, footnotes, page breaks and similar layout are not preserved by Proton Docs.
+- The trash is inventoried, not downloaded: its items are only listed in an inventory.json file. Restore anything you want to keep in the Proton web app and run the export again.
+- Items shared with you whose name repeats another shared item (or that the official CLI cannot address by name) are not downloaded; download them by hand in the web app. Their UIDs are in shared-with-me/manifest.json.
+
+## How to continue
+
+- Run the same command again (\`proton-drive-exporter --out /home/me/proton-drive-export --non-interactive\`): finished files are skipped, failed and missing ones are tried again, and Docs/Sheets changed in Proton since their export are exported again beside the earlier file.
+- \`--verify\`: check the files on disk against their recorded checksums, without network.
+- \`--only-docs\`: export only the queued Docs and Sheets, without the official CLI download.
+- \`--logout-after\`: when you are done, log the official CLI out and delete the browser profile this tool used.
+"
+`;

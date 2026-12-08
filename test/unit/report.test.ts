@@ -201,6 +201,22 @@ describe('phase 2 in the exporter manifest', () => {
     expect(verbose).toContain('[x] v~d docx EditorStepError: timeout');
   });
 
+  it('counts re-exports of documents that changed in Proton', () => {
+    const [first] = PHASE2.exported;
+    if (first === undefined) throw new Error('fixture without an export');
+    const lines = formatPhase2Summary(
+      {
+        ...PHASE2,
+        exported: [{ ...first, file: 'x-1.docx', previousFile: 'x.docx' }, first],
+      },
+      ASCII_SYMBOLS,
+    );
+    expect(lines.slice(1, 3)).toEqual([
+      'Exported: 2',
+      '  - 1 re-exported (changed in Proton; the earlier file is kept beside it)',
+    ]);
+  });
+
   it('says when phase 2 stopped early', () => {
     const lines = formatPhase2Summary(
       {
