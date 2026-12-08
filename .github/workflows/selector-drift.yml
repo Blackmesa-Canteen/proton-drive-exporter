@@ -1,0 +1,114 @@
+name: Selector drift
+
+# Proton's Docs/Sheets export automation clicks a fixed set of `data-testid` values in the
+# upstream document menu (PLAN.md section 8, "Proton changes test ids or menu structure").
+# This workflow downloads the upstream component weekly, extracts every literal
+# `data-testid="..."` and compares them with the ids this tool depends on.
+#
+# Drift does NOT fail the workflow: when a required id is missing, an issue titled
+# "Upstream Docs test ids changed" is opened (or updated, if one is already open). The issue
+# is the signal. Only a failed download fails the job, so a moved or broken URL is noticed.
+# An issue is never closed automatically.
+
+on:
+  schedule:
+    # Weekly, Wednesday 05:41 UTC.
+    - cron: "41 5 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Compare upstream test ids
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write # open or update the drift issue; nothing else is needed (no checkout)
+    env:
+      UPSTREAM_URL: https://raw.githubusercontent.com/ProtonMail/WebClients/main/applications/docs/src/app/components/document/DocumentLayout/DocumentHeader/DocumentTitleDropdown/DocumentTitleDropdown.tsx
+      # Required ids: keep in sync with src/docsExport/selectors.ts (NAME_DROPDOWN_TEST_ID,
+      # DOWNLOAD_SUBMENU_TEST_ID, DOCS_FORMAT_TEST_IDS, SHEETS_FORMAT_TEST_IDS).
+      REQUIRED_IDS: |
+        document-name-dropdown
+        dropdown-download
+        download-docx
+        download-odt
+        download-html
+        download-txt
+        download-md
+        download-xlsx
+        download-csv
+        download-tsv
+      # Never clicked (it opens a print dialog), listed in FORBIDDEN_TEST_IDS in selectors.ts.
+      # It must still exist upstream: if it disappears or is renamed, the avoid-list is stale.
+      AVOIDED_ID: download-pdf
+      ISSUE_TITLE: Upstream Docs test ids changed
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # A download failure fails the job (set -e plus curl --fail).
+      - name: Download upstream component
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 5 \
+            --max-time 60 --output upstream.tsx "$UPSTREAM_URL"
+          test -s upstream.tsx
+          echo "Downloaded $(wc -l < upstream.tsx) lines"
+
+      - name: Compare test ids and report drift
+        run: |
+          set -euo pipefail
+
+          # Everything below treats the downloaded file as data only.
+          grep -oE 'data-testid="[^"]+"' upstream.tsx \
+            | sed -E 's/^data-testid="(.*)"$/\1/' | sort -u > upstream-ids.txt || true
+          printf '%s\n' "$REQUIRED_IDS" | sed '/^[[:space:]]*$/d' | sort -u > required-ids.txt
+
+          echo "Upstream test ids found: $(wc -l < upstream-ids.txt)"
+          comm -23 required-ids.txt upstream-ids.txt > missing-ids.txt
+          avoided_present=yes
+          grep -qxF "$AVOIDED_ID" upstream-ids.txt || avoided_present=no
+
+          if [ ! -s missing-ids.txt ] && [ "$avoided_present" = yes ]; then
+            echo "No drift: all $(wc -l < required-ids.txt) required ids and $AVOIDED_ID are present."
+            exit 0
+          fi
+
+          {
+            echo "The weekly selector-drift check found differences between the upstream Docs menu and"
+            echo "\`src/docsExport/selectors.ts\`."
+            echo
+            echo "Source: $UPSTREAM_URL"
+            echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            if [ -s missing-ids.txt ]; then
+              echo "### Required test ids missing upstream"
+              echo
+              sed 's/^/- `/; s/$/`/' missing-ids.txt
+              echo
+            fi
+            if [ "$avoided_present" = no ]; then
+              echo "### Avoided test id no longer present"
+              echo
+              echo "- \`$AVOIDED_ID\` (the print-to-PDF entry the tool must never click) was not found."
+              echo "  It may have been renamed; review \`FORBIDDEN_TEST_IDS\` and the menu structure."
+              echo
+            fi
+            echo "### Test ids found upstream"
+            echo
+            sed 's/^/- `/; s/$/`/' upstream-ids.txt
+            echo
+            echo "Update the selectors and the mock page in \`test/e2e-mock/page\`, then re-verify against the real editor."
+          } > issue-body.md
+          cat issue-body.md >> "$GITHUB_STEP_SUMMARY"
+
+          existing="$(gh issue list --state open --limit 100 --json number,title \
+            --jq ".[] | select(.title == env.ISSUE_TITLE) | .number" | head -n 1)"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file issue-body.md
+            echo "Updated issue #$existing"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file issue-body.md
+          fi

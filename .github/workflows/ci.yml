@@ -49,3 +49,73 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  # Mock end-to-end tests for phase 2: headless Chromium against test/e2e-mock/page.
+  # No live Proton account or network access to proton.me is involved.
+  e2e-mock:
+    name: Mock end-to-end (Playwright)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # `--with-deps` installs the OS libraries via apt, which needs sudo; ubuntu-latest has it.
+      # The browser build is the one pinned by the locked `playwright` version.
+      - name: Install Chromium for Playwright
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Mock end-to-end tests
+        run: pnpm test:e2e
+
+      - name: Upload test results
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-mock-test-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  gitleaks:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # list the commits of a pull request
+    steps:
+      # Full history, so secrets that were committed and later removed are still found.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No GITLEAKS_LICENSE: the key is only required for organisation-owned repositories,
+      # not for a repository owned by a personal account. If the repository moves to an
+      # organisation, add the key as the GITLEAKS_LICENSE secret.
+      # v3 only moves the action runtime from Node 20 to Node 24 (inputs unchanged); GitHub
+      # removed Node 20 from hosted runners on 2026-09-16, so the v2 line no longer runs.
+      - name: Scan for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false" # no PR comments, so no pull-requests: write needed
