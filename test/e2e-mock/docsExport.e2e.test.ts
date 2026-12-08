@@ -79,9 +79,11 @@ function tuning(extra: Partial<ExportTuning> = {}): Partial<ExportTuning> {
       return buildEditorUrl(ids, type, base.toString());
     },
     loginRules: [{ hostname: '127.0.0.1', pathPattern: /^\/account\.proton\.me(\/|$)/ }],
+    loginGraceMs: 5_000,
     readyTimeoutMs: 10_000,
     downloadTimeoutMs: 10_000,
     menuTimeoutMs: 3_000,
+    syncTimeoutMs: 3_000,
     settleMs: 200,
     menuDelayMs: 0,
     pollMs: 50,
@@ -143,7 +145,9 @@ function expectReadOnly(): (string | null)[] {
   const clicks = server.events
     .filter((event) => event.type === 'click')
     .map((event) => event.testId as string | null);
-  expect(server.events.filter((event) => event.type !== 'click')).toEqual([]);
+  expect(
+    server.events.filter((event) => event.type !== 'click' && event.type !== 'status'),
+  ).toEqual([]);
   for (const testId of clicks) {
     expect(testId).not.toBe('download-pdf');
     expect(CLICKABLE_TEST_IDS.has(testId ?? '')).toBe(true);
@@ -240,6 +244,49 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
         'download-xlsx',
       ]),
     );
+  });
+
+  it('exports only after the realtime status is ready (changes-info-e2e-encrypted)', async () => {
+    variants.set('docA', { title: 'Meeting notes' });
+    const report = await runDocsExport([doc('docA')], config(), harness().deps);
+    expect(report.exported).toHaveLength(1);
+    const ready = server.events.find((event) => event.type === 'status');
+    const firstClick = server.events.find((event) => event.type === 'click');
+    expect(ready).toBeDefined();
+    expect(firstClick).toBeDefined();
+    // The header (and the menu) is visible 300 ms before the indicator: the click must wait.
+    expect(firstClick?.t as number).toBeGreaterThanOrEqual(ready?.t as number);
+  });
+
+  it('no status indicator at all: exports after syncTimeoutMs instead of failing', async () => {
+    variants.set('noStatus', { status: 'none' });
+    const h = harness({ tuning: tuning({ syncTimeoutMs: 1_000 }) });
+    const started = Date.now();
+    const report = await runDocsExport([doc('noStatus')], config(), h.deps);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+    expect(report.failed).toEqual([]);
+    expect(report.exported).toHaveLength(1);
+  });
+
+  it('offline or sync error in the status area: a retryable failure at once', async () => {
+    variants.set('offline', { status: 'offline' });
+    variants.set('syncError', { status: 'error' });
+    // A long sync timeout: failing fast proves the indicator was read, not the timeout.
+    const h = harness({ tuning: tuning({ syncTimeoutMs: 60_000 }) });
+    const started = Date.now();
+    const report = await runDocsExport([doc('offline'), doc('syncError')], config(), h.deps);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(report.exported).toEqual([]);
+    expect(report.failed.map((f) => [f.uid, f.attempts, f.error])).toEqual([
+      [doc('offline').uid, 3, 'EditorStepError: the editor is offline (network-status-offline)'],
+      [
+        doc('syncError').uid,
+        3,
+        'EditorStepError: the editor shows a sync error (changes-info-error)',
+      ],
+    ]);
+    // Nothing was clicked: the menu is never opened on a document that is not in sync.
+    expect(expectReadOnly()).toEqual([]);
   });
 
   it('detects the kind of an unknown document and reopens a Sheet with type=sheet', async () => {
@@ -368,7 +415,9 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
 
   it('login redirect, non-interactive: phase 2 stops and nothing is typed', async () => {
     variants.set('loginG', { redirect: 'login' });
-    const h = harness();
+    // A grace period longer than readyTimeoutMs: only the visible login form can make this a
+    // login, so passing proves the form is detected at once.
+    const h = harness({ tuning: tuning({ loginGraceMs: 60_000 }) });
     const report = await runDocsExport([doc('loginG'), doc('docA')], config(), h.deps);
     expect(h.loginCalls).toBe(1);
     expect(report.aborted).toEqual({ reason: 'login needed (test)' });
@@ -391,6 +440,47 @@ describe.skipIf(!CHROMIUM)('phase 2 against the mock Docs page', () => {
     expect(h.loginCalls).toBe(1);
     expect(report.aborted).toBeNull();
     expect(report.exported).toHaveLength(1);
+  });
+
+  it('an SSO hop through the login host (no form, back after 1 s) is not a login', async () => {
+    variants.set('hopH', { redirect: 'bounce', title: 'Hop' });
+    variants.set('hopI', { redirect: 'bounce', title: 'Hop again' });
+    const h = harness();
+    const report = await runDocsExport([doc('hopH'), doc('hopI')], config(), h.deps);
+    expect(h.loginCalls).toBe(0);
+    expect(report.aborted).toBeNull();
+    expect(report.failed).toEqual([]);
+    expect(report.exported.map((e) => e.file)).toEqual([
+      'my-files/Folder/hopH.docx',
+      'my-files/Folder/hopI.docx',
+    ]);
+    // Both documents really went through the hop.
+    expect(server.hits.filter((hit) => hit.path === '/account.proton.me/bounce')).toHaveLength(2);
+    expectReadOnly();
+  });
+
+  it('an SSO hop right after the editor became ready is not a login either', async () => {
+    // The hop starts during the settle time, so the check after readiness sees the login URL.
+    variants.set('hopK', { hopafter: '50' });
+    const h = harness({ tuning: tuning({ settleMs: 500 }) });
+    const report = await runDocsExport([doc('hopK')], config(), h.deps);
+    expect(h.loginCalls).toBe(0);
+    expect(report.exported.map((e) => e.file)).toEqual(['my-files/Folder/hopK.docx']);
+    expect(server.hits.filter((hit) => hit.path === '/account.proton.me/bounce')).toHaveLength(1);
+    expectReadOnly();
+  });
+
+  it('a login URL without a form that never leaves is a login after the grace period', async () => {
+    variants.set('stuckJ', { redirect: 'stuck' });
+    const h = harness({ tuning: tuning({ loginGraceMs: 1_500 }) });
+    const started = Date.now();
+    const report = await runDocsExport([doc('stuckJ')], config(), h.deps);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_500);
+    expect(h.loginCalls).toBe(1);
+    expect(report.aborted).toEqual({ reason: 'login needed (test)' });
+    expect(report.exported).toEqual([]);
+    expect(server.hits.some((hit) => hit.path === '/account.proton.me/bounce')).toBe(true);
+    expectReadOnly();
   });
 
   it('retries with backoff, records the failure, and skips a format the menu lacks', async () => {

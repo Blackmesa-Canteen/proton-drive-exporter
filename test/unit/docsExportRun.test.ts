@@ -104,6 +104,29 @@ const failed = (d: QueuedDocument): DocumentExportResult => ({
 });
 
 describe('runDocsExport (stubbed browser)', () => {
+  it('calls onCheckpoint after every recorded document; a failing checkpoint does not stop it', async () => {
+    const seen: { exported: number; notAttempted: number; finishedAt: string }[] = [];
+    const { deps } = harness((_page, d) => Promise.resolve(exported(d)), {
+      onCheckpoint: (r) => {
+        seen.push({
+          exported: r.exported.length,
+          notAttempted: r.notAttempted,
+          finishedAt: r.finishedAt,
+        });
+        if (seen.length === 1) throw new Error('disk full');
+        return Promise.reject(new Error('still full'));
+      },
+    });
+    const report = await runDocsExport([doc('a'), doc('b'), doc('c')], config(), deps);
+    expect(seen).toEqual([
+      { exported: 1, notAttempted: 2, finishedAt: '' },
+      { exported: 2, notAttempted: 1, finishedAt: '' },
+      { exported: 3, notAttempted: 0, finishedAt: '' },
+    ]);
+    expect(report.exported).toHaveLength(3);
+    expect(report.aborted).toBeNull();
+  });
+
   it('exports in order with a pace pause between documents and one browser session', async () => {
     const calls: string[] = [];
     const { deps, log } = harness((_page, d) => {

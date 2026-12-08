@@ -8,7 +8,9 @@ import {
   DisallowedClickError,
   FORBIDDEN_TEST_IDS,
   NAME_DROPDOWN_TEST_ID,
+  OBSERVED_TEST_IDS,
   SHEETS_FORMAT_TEST_IDS,
+  STATUS_TEST_IDS,
   assertClickable,
   detectKindFromTestIds,
   formatExtension,
@@ -59,6 +61,24 @@ describe('selectors', () => {
     expect(CLICKABLE_TEST_IDS.has('download-pdf')).toBe(false);
     for (const id of CLICKABLE_TEST_IDS) expect(() => assertClickable(id)).not.toThrow();
     for (const id of ['download-pdf', 'dropdown-rename', 'dropdown-move-to-trash', '']) {
+      expect(() => assertClickable(id)).toThrow(DisallowedClickError);
+    }
+  });
+
+  it('status indicators (ConnectionStatus.tsx) are observed only, never clickable', () => {
+    expect(STATUS_TEST_IDS).toEqual({
+      connecting: 'network-status-connecting',
+      saving: 'changes-info-saving',
+      ready: 'changes-info-e2e-encrypted',
+      offline: 'network-status-offline',
+      error: 'changes-info-error',
+      limited: 'changes-info-limited',
+    });
+    expect(OBSERVED_TEST_IDS).toEqual(
+      expect.arrayContaining(['status-container', 'docs-header', 'changes-info-e2e-encrypted']),
+    );
+    for (const id of OBSERVED_TEST_IDS) {
+      expect(CLICKABLE_TEST_IDS.has(id)).toBe(false);
       expect(() => assertClickable(id)).toThrow(DisallowedClickError);
     }
   });

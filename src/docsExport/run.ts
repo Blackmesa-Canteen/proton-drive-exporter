@@ -71,7 +71,10 @@ export interface Phase2Report {
   failed: Phase2Failed[];
   /** Set when phase 2 stopped early (login needed, user abort, too many failures). */
   aborted: { reason: string } | null;
-  /** Documents never started because phase 2 stopped early. */
+  /**
+   * Documents never started because phase 2 stopped early. In a checkpoint (phase 2 still
+   * running): the documents not finished yet.
+   */
   notAttempted: number;
   /** Requests the origin allowlist aborted (details at debug level only). */
   blockedRequests: number;
@@ -93,6 +96,12 @@ export interface DocsExportDeps {
   /** After `CONSECUTIVE_FAILURE_LIMIT` failed documents in a row: true continues, false aborts. */
   onConsecutiveFailures: (count: number) => Promise<boolean>;
   onProgress?: Phase2Progress;
+  /**
+   * Called after every document result is recorded, with the report so far (`finishedAt` empty,
+   * `notAttempted` = documents not finished yet). For checkpoint writes of the manifest. Errors
+   * are logged at debug level and do not stop the export.
+   */
+  onCheckpoint?: (report: Readonly<Phase2Report>) => Promise<void> | void;
   /** Short human notices (retries, failures). Never contain names, IDs or paths. */
   onNotice?: (message: string) => void;
   openSession?: OpenBrowserSession;
@@ -110,6 +119,21 @@ export type RunDocsExport = (
   config: ExportConfig,
   deps: DocsExportDeps,
 ) => Promise<Phase2Report>;
+
+/** A report with nothing recorded yet: every document of the queue still to do. */
+export function emptyPhase2Report(total: number, startedAt: Date): Phase2Report {
+  return {
+    startedAt: startedAt.toISOString(),
+    finishedAt: '',
+    total,
+    exported: [],
+    skipped: [],
+    failed: [],
+    aborted: null,
+    notAttempted: total,
+    blockedRequests: 0,
+  };
+}
 
 function relativeFile(outDir: string, file: string): string {
   return path.relative(outDir, file).split(path.sep).join('/');
@@ -216,17 +240,7 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
     deps.onNotice?.(message);
   };
   const total = queue.length;
-  const report: Phase2Report = {
-    startedAt: now().toISOString(),
-    finishedAt: '',
-    total,
-    exported: [],
-    skipped: [],
-    failed: [],
-    aborted: null,
-    notAttempted: 0,
-    blockedRequests: 0,
-  };
+  const report = emptyPhase2Report(total, now());
 
   let session: BrowserSession | undefined;
   const page = async () => {
@@ -248,6 +262,17 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
 
   let index = 0;
   let browserUsed = false;
+  /** After document `index` was recorded. */
+  const checkpoint = async () => {
+    if (deps.onCheckpoint === undefined) return;
+    report.notAttempted = total - (index + 1);
+    report.blockedRequests = session?.blockedRequests ?? 0;
+    try {
+      await deps.onCheckpoint(report);
+    } catch (error) {
+      logger?.debug({ error: String(error) }, 'phase 2 checkpoint failed; continuing');
+    }
+  };
   try {
     for (; index < total; index += 1) {
       const doc = queue[index] as QueuedDocument;
@@ -274,11 +299,13 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
           ],
         };
         record(report, config.outDir, result, 0);
+        await checkpoint();
         deps.onProgress?.(index, total, result);
         continue;
       }
       if (resumed !== null) {
         record(report, config.outDir, resumed, 0);
+        await checkpoint();
         tracker.record('skipped');
         deps.onProgress?.(index, total, resumed);
         continue;
@@ -316,6 +343,7 @@ export const runDocsExport: RunDocsExport = async (queue, config, deps) => {
 
       const final: DocumentExportResult = { ...last, kind: current.kind, outcomes: settled };
       record(report, config.outDir, final, attempt);
+      await checkpoint();
       const outcome = documentOutcome(settled);
       tracker.record(outcome);
       deps.onProgress?.(index, total, final);

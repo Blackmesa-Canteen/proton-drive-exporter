@@ -47,6 +47,33 @@ export const CLICKABLE_TEST_IDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Status indicators in the editor header. OBSERVED ONLY: never clicked, never on the click
+ * allowlist. Source: WebClients applications/docs ConnectionStatus.tsx and websocket-status.tsx,
+ * read on 2026-12-08 (HANDOFF.md section 1).
+ */
+export const STATUS_TEST_IDS = {
+  /** Spinner while the realtime connection is being established. */
+  connecting: 'network-status-connecting',
+  /** Spinner while changes are being saved. */
+  saving: 'changes-info-saving',
+  /** Realtime connection ConnectedAndReady / Saved: pending updates are applied. */
+  ready: 'changes-info-e2e-encrypted',
+  offline: 'network-status-offline',
+  error: 'changes-info-error',
+  limited: 'changes-info-limited',
+} as const;
+/** Container of the status indicators, and the editor header (observed only, not used yet). */
+export const STATUS_CONTAINER_TEST_ID = 'status-container';
+export const DOCS_HEADER_TEST_ID = 'docs-header';
+
+/** Every observed-only test id; tests prove none of them is clickable. */
+export const OBSERVED_TEST_IDS: readonly string[] = [
+  ...Object.values(STATUS_TEST_IDS),
+  STATUS_CONTAINER_TEST_ID,
+  DOCS_HEADER_TEST_ID,
+];
+
+/**
  * Any visible element with this role before the menu is opened counts as a blocking modal.
  * Proton's own dropdown menus render with `role="dialog"` too (ASSUMPTION, from the shared
  * Dropdown component), so the check is only meaningful before the first click.

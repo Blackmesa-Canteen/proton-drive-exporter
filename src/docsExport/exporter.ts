@@ -24,6 +24,7 @@ import {
   DisallowedClickError,
   DOWNLOAD_SUBMENU_TEST_ID,
   NAME_DROPDOWN_TEST_ID,
+  STATUS_TEST_IDS,
   TRASHED_TEXT,
   byTestId,
   clickAllowed,
@@ -95,12 +96,27 @@ export interface ExportTuning {
   /** Builds the editor URL. Tests point this at the mock page. */
   editorUrlFor: (doc: Pick<QueuedDocument, 'volumeId' | 'linkId'>, type: EditorKind) => string;
   loginRules: readonly LoginRule[];
-  /** Until `document-name-dropdown` is visible. */
+  /**
+   * A page on a login URL without a visible login form (`loginFormSelector`) counts as "login
+   * required" only after staying there this long. Proton's apps pass through
+   * `account.proton.me` for an SSO handshake (spinner, no form) on navigation; that hop must not
+   * count as a login.
+   */
+  loginGraceMs: number;
+  /** A visible match on a login URL means "log in" at once (no grace period). */
+  loginFormSelector: string;
+  /** Until `document-name-dropdown` is visible (overall, including any login-URL hop). */
   readyTimeoutMs: number;
   /** For `page.waitForEvent('download')`. */
   downloadTimeoutMs: number;
   /** For a menu entry to appear after a click. */
   menuTimeoutMs: number;
+  /**
+   * After the header is visible: until the status area shows `changes-info-e2e-encrypted` with
+   * no connecting/saving spinner. When that does not happen in time, the export goes on anyway
+   * (after `settleMs`).
+   */
+  syncTimeoutMs: number;
   /** Extra time after readiness for late modals to appear. */
   settleMs: number;
   /** Short pause between menu clicks (menu animation). */
@@ -113,10 +129,19 @@ export interface ExportTuning {
 export const DEFAULT_TUNING: Readonly<ExportTuning> = {
   editorUrlFor: (doc, type) => buildEditorUrl(doc, type),
   loginRules: DEFAULT_LOGIN_RULES,
-  readyTimeoutMs: 60_000,
+  loginGraceMs: 20_000,
+  // ASSUMPTION (unverified against the real account.proton.me): the sign-in form has a password
+  // field, a username field (`name="username"` or `#username`) or `form[name="loginForm"]`. If none
+  // matches, a real login page is still detected, after `loginGraceMs`.
+  loginFormSelector:
+    'input[type="password"], input[name="username"], #username, form[name="loginForm"]',
+  // Real documents can take a while to decrypt and render.
+  readyTimeoutMs: 120_000,
   downloadTimeoutMs: 120_000,
   menuTimeoutMs: 10_000,
-  settleMs: 1_500,
+  syncTimeoutMs: 20_000,
+  // Short: the realtime status (syncTimeoutMs) is the real signal; this only catches late modals.
+  settleMs: 300,
   menuDelayMs: 300,
   pollMs: 250,
   frameTimeoutMs: 30_000,
@@ -159,29 +184,118 @@ async function waitForFrames(page: Page, tuning: ExportTuning): Promise<void> {
   }
 }
 
+/** Like `anyVisible`, but false while the page is between documents (navigation in progress). */
+async function anyVisibleNow(page: Page, selector: string): Promise<boolean> {
+  try {
+    return await anyVisible(page, selector);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Polls until the editor header is visible, a modal blocks it, or the page is on a login URL.
- * Readiness = visible `document-name-dropdown`, child frames loaded, then a short settle time
- * during which a late modal still counts as blocking.
+ * Login check for one poll. Returns `null` when the page is not on a login URL, `'login'` when it
+ * shows a login form or has stayed on a login URL for `loginGraceMs` (since `since`), and
+ * otherwise the time it first entered the login URL (a transient SSO hop so far).
  */
-async function waitForEditor(page: Page, tuning: ExportTuning): Promise<EditorState | 'login'> {
-  const deadline = Date.now() + tuning.readyTimeoutMs;
+async function checkLogin(
+  page: Page,
+  tuning: ExportTuning,
+  since: number | null,
+): Promise<'login' | number | null> {
+  if (!isLoginUrl(page.url(), tuning.loginRules)) return null;
+  if (await anyVisibleNow(page, tuning.loginFormSelector)) return 'login';
+  const first = since ?? Date.now();
+  return Date.now() - first >= tuning.loginGraceMs ? 'login' : first;
+}
+
+const statusSelector = (key: keyof typeof STATUS_TEST_IDS) => testIdSelector(STATUS_TEST_IDS[key]);
+
+/**
+ * After the header is visible: waits until the realtime connection is ready
+ * (`changes-info-e2e-encrypted` visible, no connecting or saving spinner), so pending updates are
+ * in the document before it is exported. `'timeout'` when that does not happen within
+ * `syncTimeoutMs` (offline/limited state, changed markup): the caller goes on anyway. `'left'`
+ * when the page went to a login URL meanwhile, `'blocked'` when a modal is open (the caller
+ * reports it). A visible sync error or offline indicator is a retryable failure at once.
+ */
+async function waitForSync(
+  page: Page,
+  tuning: ExportTuning,
+): Promise<'synced' | 'timeout' | 'left' | 'blocked'> {
+  const until = Date.now() + tuning.syncTimeoutMs;
   for (;;) {
-    if (isLoginUrl(page.url(), tuning.loginRules)) return 'login';
-    const blocked = await blockingState(page);
-    if (blocked !== null) return blocked;
-    if (await anyVisible(page, testIdSelector(NAME_DROPDOWN_TEST_ID))) break;
+    if (isLoginUrl(page.url(), tuning.loginRules)) return 'left';
+    if ((await blockingState(page)) !== null) return 'blocked';
+    if (await anyVisibleNow(page, statusSelector('error'))) {
+      throw new EditorStepError(`the editor shows a sync error (${STATUS_TEST_IDS.error})`);
+    }
+    if (await anyVisibleNow(page, statusSelector('offline'))) {
+      throw new EditorStepError(`the editor is offline (${STATUS_TEST_IDS.offline})`);
+    }
+    if (
+      (await anyVisibleNow(page, statusSelector('ready'))) &&
+      !(await anyVisibleNow(page, statusSelector('connecting'))) &&
+      !(await anyVisibleNow(page, statusSelector('saving')))
+    ) {
+      return 'synced';
+    }
+    if (Date.now() > until) return 'timeout';
+    await page.waitForTimeout(tuning.pollMs);
+  }
+}
+
+/**
+ * Polls until the editor is ready, a modal blocks it, or a login is needed.
+ * Readiness = visible `document-name-dropdown` (the real header renders it only after the
+ * document was decrypted and the editor initialised), child frames loaded, the realtime status
+ * ready (`waitForSync`), then a short settle time during which a late modal still counts as
+ * blocking.
+ *
+ * Login: a login URL with a visible login form is a login at once. A login URL without a form is
+ * first treated as Proton's SSO hop through `account.proton.me` (it lands back on the editor by
+ * itself); only a page that stays on a login URL for `loginGraceMs` is a login. The same rule
+ * applies after readiness: a hop then sends the loop back to waiting for the editor.
+ * `readyTimeoutMs` bounds the whole wait.
+ */
+async function waitForEditor(
+  page: Page,
+  tuning: ExportTuning,
+  logger?: Logger,
+): Promise<EditorState | 'login'> {
+  const deadline = Date.now() + tuning.readyTimeoutMs;
+  let loginSince: number | null = null;
+  for (;;) {
+    const login = await checkLogin(page, tuning, loginSince);
+    if (login === 'login') return 'login';
+    loginSince = login;
+    if (loginSince === null) {
+      const blocked = await blockingState(page);
+      if (blocked !== null) return blocked;
+      if (await anyVisible(page, testIdSelector(NAME_DROPDOWN_TEST_ID))) {
+        await waitForFrames(page, tuning);
+        const sync = await waitForSync(page, tuning);
+        if (sync === 'timeout') {
+          logger?.debug(
+            `no ready realtime status within ${tuning.syncTimeoutMs / 1000} s; exporting anyway`,
+          );
+        }
+        if (tuning.settleMs > 0) await page.waitForTimeout(tuning.settleMs);
+        if (!isLoginUrl(page.url(), tuning.loginRules)) {
+          return (await blockingState(page)) ?? 'ready';
+        }
+        // On a login URL after readiness: checked by the same rule on the next pass.
+        continue;
+      }
+    }
     if (Date.now() > deadline) {
       throw new EditorStepError(
-        `the editor did not show ${NAME_DROPDOWN_TEST_ID} within ${tuning.readyTimeoutMs / 1000} s`,
+        `the editor did not show ${NAME_DROPDOWN_TEST_ID} within ${tuning.readyTimeoutMs / 1000} s` +
+          (loginSince !== null ? ' (the page was on a login URL without a login form)' : ''),
       );
     }
     await page.waitForTimeout(tuning.pollMs);
   }
-  await waitForFrames(page, tuning);
-  if (tuning.settleMs > 0) await page.waitForTimeout(tuning.settleMs);
-  if (isLoginUrl(page.url(), tuning.loginRules)) return 'login';
-  return (await blockingState(page)) ?? 'ready';
 }
 
 /** Navigates to `url` and waits for the editor; a login page pauses for the user, then reloads. */
@@ -193,7 +307,7 @@ async function openEditor(
 ): Promise<EditorState> {
   for (;;) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: tuning.readyTimeoutMs });
-    const state = await waitForEditor(page, tuning);
+    const state = await waitForEditor(page, tuning, options.logger);
     if (state !== 'login') return state;
     options.logger?.debug('the browser is on a login page');
     await options.onLoginRequired();

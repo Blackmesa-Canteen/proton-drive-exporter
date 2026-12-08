@@ -56,11 +56,12 @@
       Mock of the Proton Docs host UI (WebClients applications/docs DocumentTitleDropdown.tsx).
       Same data-testids as the real app; behaviour is chosen with query parameters, see mock.js.
     -->
-    <header>
+    <header data-testid="docs-header">
       <button type="button" data-testid="document-name-dropdown" id="title-button" hidden>
         <span id="title"></span> &#9662;
       </button>
       <span>Mock editor</span>
+      <span data-testid="status-container" id="status"></span>
     </header>
     <div id="menu" class="dropdown" role="dialog" hidden>
       <button type="button" data-testid="dropdown-rename">Rename</button>

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Proton Account (mock SSO hop)</title>
+  </head>
+  <body>
+    <p role="status">Loading...</p>
+    <p>
+      Mock SSO handshake: no form. With <code>?to=/doc...</code> it returns to the editor after 1 s,
+      without it it stays here.
+    </p>
+    <script>
+      const to = new URLSearchParams(location.search).get('to');
+      if (to !== null && to.startsWith('/doc?')) {
+        setTimeout(() => location.replace(to), 1000);
+      }
+    </script>
+  </body>
+</html>

@@ -6,11 +6,20 @@
 //   title=<name>       document title; downloads are named "<title>.<ext>" like the real app.
 //   dialog=trashed     the uncloseable "<title> is in trash" modal; dialog=upsell: another modal.
 //   redirect=login     handled by the test server (302 to /account.proton.me/login).
+//   redirect=bounce    handled by the test server (302 to the SSO-hop page, back after 1 s);
+//   redirect=stuck     the same hop page, which then never leaves.
+//   hopafter=<ms>      <ms> after the header appears, the page goes through the SSO-hop page
+//                      and comes back (without hopafter): a hop after readiness.
 //   external=<url>     the page requests <url> (must be blocked by the origin allowlist).
 //   nodownload=1       format entries do nothing (download never starts).
 //   noodt=1            Docs menu without download-odt (feature flag off).
 //   delay=<ms>         time before the header appears (default 300).
-// Every trusted click and key press is reported to the test server at /__event.
+//   status=<state>     realtime status (ConnectionStatus.tsx test ids). Default: connecting from
+//                      load until 300 ms after the header appears, then e2e-encrypted (ready).
+//                      offline / error: that indicator when the header appears; none: no
+//                      indicator at all (markup changed).
+// Every trusted click and key press is reported to the test server at /__event, with the page
+// time `t`; so is the moment the ready indicator appears (type "status").
 (() => {
   const params = new URLSearchParams(location.search);
   const kind = params.get('kind') === 'sheet' ? 'sheet' : 'doc';
@@ -27,6 +36,7 @@
       method: 'POST',
       body: JSON.stringify({
         ...event,
+        t: Date.now(),
         linkId: params.get('linkId'),
         editorType: params.get('type'),
       }),
@@ -54,6 +64,15 @@
   const menu = document.getElementById('menu');
   const submenu = document.getElementById('submenu');
   const modal = document.getElementById('modal');
+  const status = document.getElementById('status');
+  const statusMode = params.get('status') || 'ready';
+  const showStatus = (testId, text) => {
+    const indicator = document.createElement('span');
+    indicator.dataset.testid = testId;
+    indicator.textContent = text;
+    status.replaceChildren(indicator);
+  };
+  if (statusMode === 'ready') showStatus('network-status-connecting', 'Connecting...');
 
   const content = (format) => {
     if (format === 'docx' || format === 'xlsx' || format === 'odt') {
@@ -126,6 +145,26 @@
     } else if (dialog === 'upsell') {
       modal.textContent = 'Try the new Proton feature!';
       modal.hidden = false;
+    }
+    if (statusMode === 'ready') {
+      setTimeout(() => {
+        showStatus('changes-info-e2e-encrypted', 'End-to-end encrypted');
+        report({ type: 'status', status: 'ready' });
+      }, 300);
+    } else if (statusMode === 'offline') {
+      showStatus('network-status-offline', 'Offline');
+    } else if (statusMode === 'error') {
+      showStatus('changes-info-error', 'Error');
+    }
+    const hopAfter = params.get('hopafter');
+    if (hopAfter) {
+      const back = new URL(location.href);
+      back.searchParams.delete('hopafter');
+      setTimeout(() => {
+        location.replace(
+          `/account.proton.me/bounce?to=${encodeURIComponent(back.pathname + back.search)}`,
+        );
+      }, Number(hopAfter));
     }
   }, delay);
 })();
