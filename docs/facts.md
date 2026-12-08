@@ -385,6 +385,42 @@ on stderr, 0.7 s) and `filesystem info /my-files/<that file's UID> --json` (exit
   (all seen were `false`), and whether every client declares a SHA-1 (files without one are
   compared by size only).
 
+### Verified on 2026-12-08: `modificationTime` of Docs and Sheets (re-export on change)
+
+Three real read-only calls, one at a time, through the tool's own shell session
+(`ProtonCliSession`), all exit 0, nothing on stderr: `filesystem list /my-files/pde-test/office`,
+`filesystem info /my-files/pde-test/office/export-test` and `filesystem list /my-files` (top level;
+only counts were printed: 5 entries, 2 folders, 3 files, no unreadable names).
+
+- `filesystem info` of a Proton Doc prints `modificationTime` (ISO 8601) at the top level, next to
+  `creationTime`, `mediaType` and `activeRevision`; so do the listing elements of Docs and Sheets.
+  The takeout queue takes it from that `filesystem info` call, the other queues from the listing.
+- The Doc's `modificationTime` is now `2026-12-08T02:29:24.000Z`; in the fixture recorded earlier
+  the same day (`test/fixtures/real/filesystem-list-pde-test-office.stdout.txt`) it was
+  `01:59:39`. Its `creationTime` and `activeRevision.creationTime` (`01:59:35`) are unchanged.
+  The Sheet's `modificationTime` (`02:02:01`) is unchanged although it was
+  opened and exported by the first complete real run (assuming that run came after the fixture
+  recording, as the order of this file suggests).
+- UNKNOWN (likely): opening a Doc in the web editor may update its `modificationTime`. Evidence:
+  the Doc's new time `02:29:24Z` coincides with the second real export of it (13:29 local), while
+  the Sheet's time did not move after its export. The re-export rule therefore corrects itself: a
+  re-export whose content equals the earlier file is removed again and only the earlier sidecar's
+  `sourceModifiedAt` moves (`content-unchanged`).
+- VERIFIED 2026-12-08 (maintainer, on the real exports of the test Doc and Sheet): two exports of
+  unchanged content are NOT byte-identical. Every zip entry of the exported docx and xlsx carries
+  the export time as its entry timestamp, and `docProps/core.xml` holds `dcterms:created` and
+  `dcterms:modified` equal to the export time (creator "Un-named" in the docx, "Rows n Columns" in
+  the xlsx). Hence `contentFingerprint` (src/docsExport/output.ts): for a zip container, the
+  sorted (name, CRC-32, uncompressed size) of its central directory without `docProps/core.xml`,
+  `docProps/app.xml` (and `meta.xml` for OpenDocument, an assumption: no real odt/ods export was
+  inspected); other formats by SHA-256. Not yet checked: that no other part of a real export
+  (for example `word/document.xml` or `xl/workbook.xml`) also carries a per-export value; if one
+  does, an unchanged document whose time moved is still kept twice.
+- UNKNOWN: whether renaming or moving a Doc changes its `modificationTime` (it would cause one
+  harmless re-export) and whether every content edit does (if not, a change could be missed).
+- Not verified: the shape of `/devices` listing elements (the picker reads a device's name like
+  the dry run does, from `name.value` or a plain `name`).
+
 ### Verified on 2026-12-08: the official CLI's shell mode (0.9.0)
 
 Read from github.com/ProtonDriveApps/sdk at tag `cli/v0.9.0` (the pinned binary's version) on

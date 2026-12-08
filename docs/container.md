@@ -50,6 +50,11 @@ PDE_IMAGE=localhost/proton-drive-exporter:dev ./pde --dry-run                   
 Version tags are not immutable in a registry; the digest form is the strongest pin (see
 [Verifying the image signature](#verifying-the-image-signature)).
 
+The first `./pde` pulls the image (about 1.5 GB) before anything else happens. When the image is
+not present locally yet (`podman image exists`, `docker image inspect`), the wrapper first prints
+`pde: first run: pulling the image <image> (about 1.5 GB, once)` on stderr, so a quiet minute does
+not look like a hang.
+
 ## What happens in a run
 
 ```text

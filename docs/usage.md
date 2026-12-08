@@ -52,6 +52,38 @@ proton-drive-exporter --out ~/Exports/proton --dry-run
 - The summary also says for how many files Proton holds the SHA-1 that the uploading app
   declared; `--verify` compares it after an export (see [Integrity](#integrity)).
 
+## Continuing an export
+
+When the output folder already holds `exporter-manifest.json` from an earlier run, every run
+(except `--verify` and `--dry-run`) starts with a short **Previous run** panel, before the
+preflight and before anything is downloaded or a browser opens: when that run finished, its scope
+or sections, the phase 1 status and counts (files, Docs/Sheets queued, skipped, errors), the
+phase 2 result (exported, skipped, failed, not attempted) and how many Docs and Sheets remain.
+Then it asks "Continue this export?" (default Yes). No stops without changing anything; for a
+separate export, choose another `--out`. A non-interactive run prints one line on stderr instead
+and continues.
+
+## Choosing what to export (interactive picker)
+
+An interactive run without `--path` and without `--include` asks what to export, after the
+preflight. It lists the top level of `/my-files` and `/devices` (one read-only `filesystem list`
+each, through the CLI shell) and shows a multi-select with:
+
+- "Everything in My files" (takeout `my-files`), followed by each top-level folder of My files;
+- "Devices (all)" (takeout `devices`), followed by each device;
+- "Photos (takeout)", "Shared with me" and "Trash inventory" (listed only, nothing downloaded).
+
+Only names are shown (sizes would cost one call per folder). Ticking whole sections runs them as
+with `--include`; ticking single folders or devices runs them as repeated `--path` (plus
+`--include trash` when "Trash inventory" is ticked). A folder inside a ticked whole section is
+covered by it. Single folders cannot be combined with another whole section in one run, because a
+`--path` run downloads only the given folders; the picker says so and asks again. The defaults
+(My files, Devices, Photos) are preselected, or the folders of the previous run in this output
+folder. The equivalent command line at the end reflects the choice. Folders whose name cannot be
+used in a CLI path (unreadable, or a name that looks like a node UID) are not offered one by one;
+the whole sections still include them. If `/my-files` cannot be listed, the run goes on with the
+defaults and says so. Non-interactive runs never show the picker.
+
 ## Phase 1: files, device backups, photos
 
 - Without `--dry-run`, the tool asks for confirmation, runs `proton-drive takeout run` for the
@@ -135,6 +167,22 @@ proton-drive-exporter --out ~/Exports/proton --only-docs   # Docs and Sheets onl
   URL and tool version.
 - Re-running is safe: a document whose `.manifest.json` exists and whose file still has the
   recorded SHA-256 is skipped without opening the browser.
+- A Doc or Sheet that changed in Proton after it was exported is exported again. The queue
+  carries each document's `modificationTime` (from the listing; after a full takeout from the
+  `filesystem info` call that also tells Docs and Sheets apart), and the sidecar records it as
+  `sourceModifiedAt` at export time. A document is skipped only when its file still matches the
+  SHA-256 and either the queue has no time for it, or the sidecar's `sourceModifiedAt` is not
+  older than the queue's time. Otherwise it is exported again: the earlier file and its sidecar
+  stay, the new one gets the next free suffix (`-1`, `-2`), and the summary counts it as
+  "re-exported (changed in Proton)". A changed time only triggers the export: when the new file has
+  the same content as the earlier one, compared while ignoring the export timestamps the editor
+  writes into every file (zip entry times, `docProps/core.xml`, `docProps/app.xml`), the new copy
+  is deleted at once (opening a Doc in the editor may move Proton's time), the earlier sidecar
+  takes the new time, and the summary counts it as "unchanged (content identical, time updated)",
+  so no duplicates accumulate. `--only-docs` uses the queue (and its times) from the last phase 1
+  or dry run, so run phase 1 again to notice later changes. Sidecars written by development builds
+  before 0.1.0 have no `sourceModifiedAt`: such a document is exported once more when its time is
+  known (and discarded again if the content is the same).
 - `exporter-manifest.json` is rewritten after every document (`phase2.status` `in-progress`), so it
   always lists what is finished. Ctrl-C stops phase 2, records `aborted` ("interrupted by the
   user") with the documents finished so far, and exits with code 130.
@@ -284,6 +332,27 @@ are read from the CLI source and not yet tried against real data.
   takeout without fetched digests and no Docs or Sheets), it only says how to check later.
   Non-interactive runs never ask.
 
+## The receipt (`report.md`)
+
+Every run that did phase 1 or phase 2, and every `--verify`, writes a human-readable receipt to
+`<out>/report.md` (mode 0600) and says where it is. It is rendered from the manifests:
+
+- the run: date, tool version, official CLI and SDK versions, scope or sections;
+- files: phase 1 status and counts per section, and every error and every file the official CLI
+  skipped, with its path and reason (your own data, next to the files themselves);
+- Docs and Sheets: every exported file with its format, every skipped one with the reason, every
+  failed one with the error, the ones re-exported because they changed in Proton, and how many
+  were not attempted;
+- the verification of this run, if one ran, with the two lines on what it proves and why Docs
+  and Sheets can only be compared with the checksum taken when they were saved;
+- limitations: Docs and Sheets are exported as the editor converts them (headers and footers,
+  footnotes, page breaks and similar are not preserved by Proton Docs); the trash is inventoried,
+  not downloaded; items shared with you whose names repeat need a manual download;
+- how to continue: the same command again, `--verify`, `--only-docs`, `--logout-after`.
+
+It is rewritten by each run, so it describes the latest one (a later export run without a
+verification has no verification section).
+
 ## Large accounts and unstable networks
 
 An export of a large Drive can take many hours. Everything is built so that a run can stop at any
@@ -296,7 +365,8 @@ point and the next run picks up where it ended.
   the same command again only fetches what is missing.
 - Docs and Sheets (phase 2): each export has a `<file>.manifest.json` sidecar with its SHA-256. A
   later run skips a document whose sidecar exists and whose file still matches, without opening
-  the browser; a changed or missing file is exported again.
+  the browser; a changed or missing file is exported again, and so is a document that changed in
+  Proton since its export ([Phase 2](#phase-2-docs-and-sheets)).
 - Checkpoints: `exporter-manifest.json` is written after phase 1 and rewritten after every
   document in phase 2 (`phase2.status` `in-progress`), so after a crash or Ctrl-C it lists what
   is finished. `--only-docs` continues phase 2 from it without running phase 1 again.

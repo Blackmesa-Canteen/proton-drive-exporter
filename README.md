@@ -64,14 +64,16 @@ Shown with `./pde`; with Node, use `node dist/cli.js --out <dir>` instead.
 ```sh
 ./pde --dry-run --max-depth 2       # count files, Docs and Sheets; downloads nothing
 ./pde --only-docs --limit 2         # first real test: export two Docs/Sheets from that dry run
-./pde                               # full export: files first, then Docs and Sheets
+./pde                               # pick folders or sections, then export files and Docs/Sheets
 ./pde --path /my-files/Taxes        # only this Drive folder (repeatable), files and Docs/Sheets
 ./pde --verify                      # check the export on disk, offline
 ./pde --logout-after                # export, then remove the CLI session and browser profile
 ```
 
 The container signs the official CLI in when needed: it prints Proton's sign-in URL for you to
-open in your own browser. Every flag and behaviour: [docs/usage.md](docs/usage.md).
+open in your own browser. Without `--path` or `--include`, an interactive run lists your top-level
+folders and devices and lets you tick what to export. Every run leaves a receipt, `report.md`, in
+the output folder: what was exported, skipped or failed and why, and how to continue. Every flag and behaviour: [docs/usage.md](docs/usage.md).
 
 `--verify` checks the export offline: downloaded files against the SHA-1 their uploader declared
 to Proton where it is recorded (`--fetch-digests` fetches it for takeout files), Docs and Sheets

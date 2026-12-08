@@ -156,6 +156,39 @@ Nothing yet.
   files, then the CLI's own text is relayed); phase 2 shows the time left after two documents.
   `docs/usage.md` has the new "Integrity" and "Progress and estimates" sections.
 
+- Docs and Sheets changed in Proton are exported again. Queue entries carry the node's
+  `modificationTime` as `modifiedAt` (from the listing; for takeout from the `filesystem info`
+  kind check), and the sidecar records it as `sourceModifiedAt`. A document is skipped on resume
+  only when its file still matches the sidecar's SHA-256 and the queue has no time for it or the
+  recorded time is not older; otherwise it is exported again beside the earlier file (next free
+  `-1`, `-2` suffix, the earlier file is kept). `phase2.report.exported[].previousFile` names the
+  earlier export, and the summary counts "re-exported (changed in Proton)". A re-export with the
+  same content as the earlier file is deleted again right away (compared by `contentFingerprint`:
+  for docx/xlsx/odt/ods the zip entries' names, CRC-32 and sizes, ignoring entry times and
+  `docProps/core.xml`/`app.xml`, which the editor fills with the export time; other formats by
+  SHA-256; stored in the sidecar as `contentFingerprint`), the
+  earlier sidecar gets the new `sourceModifiedAt` and a `confirmedUnchangedAt`, and the document is
+  counted as "unchanged (content identical, time updated)" (skip reason `content-unchanged`), so
+  a time that moved without an edit leaves no duplicate.
+- Resume summary: when the output folder holds `exporter-manifest.json`, a run (not `--verify`,
+  not `--dry-run`) first shows a "Previous run" panel (when it finished, scope or sections, phase 1
+  status and counts, phase 2 exported/skipped/failed/not attempted, how many Docs/Sheets remain)
+  and asks "Continue this export?" (default Yes), before the preflight, any download or any
+  browser. Non-interactive runs print one line on stderr and continue.
+- Interactive folder picker: without `--path` and `--include`, an interactive run lists the top
+  level of `/my-files` and `/devices` (one read-only call each, through the CLI shell) after the
+  preflight and offers a multi-select of the top-level folders and devices plus "Everything in My
+  files", "Devices (all)", "Photos (takeout)", "Shared with me" and "Trash inventory". Folders map
+  to repeated `--path`, sections to `--include`; the equivalent command line shows the choice. If
+  the listing fails, the defaults stay, with a warning.
+- Receipt `report.md` in the output folder after every run that did phase 1 or phase 2, and after
+  `--verify`: tool and CLI versions, scope or sections, phase 1 counts with every error and
+  skipped file, every exported, skipped (with reason), failed (with error) and re-exported Doc or
+  Sheet, the verification result with what it proves, the format limitations and how to continue.
+  The run says where it is.
+- `scripts/pde`: on the first run, when the image is not present locally, one line on stderr says
+  it is being pulled (about 1.5 GB, once).
+
 ### Changed
 
 - `--path`: the selected folders are listed before the confirmation, so the phase 1 panel shows
