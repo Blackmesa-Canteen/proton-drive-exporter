@@ -1,0 +1,181 @@
+name: Container image
+
+# Builds the container image from `Containerfile` for linux/amd64 and linux/arm64 and, except
+# on pull requests, pushes it to GHCR as ghcr.io/<owner>/proton-drive-exporter (owner
+# lowercased). Pull requests only build (no login, no push, no signing).
+#
+# Tags: `sha-<short>` on every push, the branch name on branch pushes, `X.Y.Z` and `X.Y` for
+# `v*` tags, and `latest` only for `v*` tags.
+#
+# Supply chain, for pushed images only:
+#   * BuildKit attaches an SBOM and SLSA provenance (mode=max) to the image index.
+#   * cosign signs the image digest keylessly (GitHub OIDC identity, Sigstore transparency log).
+#   * actions/attest-build-provenance additionally records a GitHub build attestation for the
+#     digest, so `gh attestation verify oci://<image>@<digest> --owner <owner>` works. This is
+#     why the job has `attestations: write` and `id-token: write`.
+#
+# The bundled proton-drive CLI version is the newest key of cli-checksums.json and is passed
+# as the PROTON_DRIVE_CLI_VERSION build argument; the Containerfile verifies the download
+# against the SHA-512 pinned in that file.
+#
+# Repository setting: after the first push, set the GHCR package visibility to public
+# (Packages > proton-drive-exporter > Package settings) and link it to this repository.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: container-image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    name: Build and push image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless cosign signing and build attestation (OIDC)
+      attestations: write # GitHub build provenance attestation
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GHCR requires a lowercase repository path; the owner may have upper-case letters.
+      - name: Compute lowercase image name
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          echo "name=ghcr.io/${OWNER,,}/proton-drive-exporter" >> "$GITHUB_OUTPUT"
+
+      # Newest version key of cli-checksums.json, compared numerically (0.10.0 > 0.9.0).
+      - name: Determine proton-drive CLI version
+        id: cli
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.versions | keys | max_by(split(".") | map(tonumber))' cli-checksums.json)"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Unexpected CLI version '$version' in cli-checksums.json" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # `latest` is switched off in flavor and added explicitly, for `v*` tags only.
+      - name: Compute tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: |
+            latest=false
+          tags: |
+            type=sha
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      # Labels from the Containerfile stay; these only add build-time ones (source, revision,
+      # created, version).
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PROTON_DRIVE_CLI_VERSION=${{ steps.cli.outputs.version }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install cosign
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Signs the digest, not a mutable tag, so the signature covers exactly this image index.
+      - name: Sign image with cosign (keyless)
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Attest build provenance
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Write step summary
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          CLI_VERSION: ${{ steps.cli.outputs.version }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Container image"
+            echo
+            if [ "$PUSH" = true ]; then
+              echo "- Image: \`${IMAGE}\`"
+              echo "- Digest: \`${DIGEST}\`"
+            else
+              echo "- Pull request: image built for linux/amd64 and linux/arm64, not pushed or signed."
+              echo "- Digest (not published): \`${DIGEST}\`"
+            fi
+            echo "- proton-drive CLI: \`${CLI_VERSION}\`"
+            echo "- Tags:"
+            printf '%s\n' "$TAGS" | sed 's/^/  - `/; s/$/`/'
+            if [ "$PUSH" = true ]; then
+              echo
+              echo "Verify the signature:"
+              echo
+              echo '```sh'
+              echo "cosign verify ${IMAGE}@${DIGEST} \\"
+              echo "  --certificate-identity-regexp '^https://github.com/${REPO}/' \\"
+              echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+              echo "gh attestation verify oci://${IMAGE}@${DIGEST} --owner ${OWNER}"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
