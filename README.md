@@ -4,8 +4,9 @@ A read-only, offline export of a whole Proton Drive account on Linux: regular fi
 backups, photos, and Proton Docs and Sheets as real office files (docx, xlsx and friends).
 
 > **Status: pre-alpha.** Phase 1 (files, device backups and photos through the official CLI),
-> the dry run and phase 2 (Docs and Sheets through the web editor) are implemented. Phase 2 is
-> tested only against a local mock of the editor so far, not yet against real Proton (see
+> the dry run, phase 2 (Docs and Sheets through the web editor), shared-with-me, the trash
+> inventory and `--verify` are implemented. Phase 2 and the shared-with-me download are tested
+> only against a local mock and stubbed CLI so far, not yet against real Proton (see
 > `HANDOFF.md` section 3 for what is still unverified).
 
 This project is not affiliated with, endorsed by or supported by Proton AG.
@@ -103,19 +104,66 @@ pnpm dev --out ~/Exports/proton --dry-run
 pnpm dev --out ~/Exports/proton --include my-files --include photos
 ```
 
-- `--dry-run` walks `/my-files` and every device with `filesystem list`, one folder at a time with
-  a short pause, and prints counts of files, folders, bytes, Docs and Sheets (`--verbose` adds
-  the paths of the Docs and Sheets). It also writes `<out>/dry-run.json` when the output folder
-  can be created. Photos and revisions are not counted in a dry run.
+- `--dry-run` walks `/my-files`, every device and (with `--include shared-with-me`) the items
+  shared with you with `filesystem list`, one folder at a time with a short pause, and prints
+  counts of files, folders, bytes, Docs and Sheets (`--verbose` adds the paths of the Docs and
+  Sheets). It also writes `<out>/dry-run.json` when the output folder can be created. Photos,
+  revisions and the trash are not counted in a dry run.
+- **The dry run is slow on purpose and by necessity:** every folder costs one call of the
+  official CLI, and each call takes about 5 seconds, mostly the CLI's own start-up. A Drive with
+  500 folders takes about 40 minutes. The progress line shows folders listed, Docs and Sheets
+  found and the elapsed time. `--max-depth <n>` stops descending below depth `n` (the section or
+  device root is depth 0) and reports how many folders it did not list.
 - Without `--dry-run`, the tool asks for confirmation, runs `proton-drive takeout run` for the
   selected sections (`my-files`, `devices`, `photos`, `revisions`), reads the takeout manifests,
   and writes `<out>/exporter-manifest.json` with a phase 1 summary and the queue of Docs and
   Sheets that takeout skipped.
 - Then phase 2 exports that queue (see below) and adds its result to `exporter-manifest.json`.
-- `--include shared-with-me` and `--include trash` are accepted but not implemented yet.
 - With `--non-interactive` (or when stdin is not a terminal) there are no prompts; the result is
-  printed as JSON on stdout and human-readable text goes to stderr. The exit code is 1 when
-  preflight fails, takeout reported errors, or a Doc or Sheet failed to export.
+  printed as JSON on stdout and human-readable text goes to stderr, including a progress line at
+  most every 5 seconds (counts only, never names). The exit code is 1 when preflight fails,
+  takeout reported errors, a shared item could not be downloaded, a trash listing failed, or a
+  Doc or Sheet failed to export.
+- An interactive run ends by printing the equivalent `--non-interactive` command line, so the
+  same run can be repeated from a script.
+
+### Items shared with you (`--include shared-with-me`)
+
+Off by default. The tool lists `/shared-with-me` and every shared folder with the official CLI,
+then downloads each shared item with
+`proton-drive filesystem download -f skip -d merge` into
+`<out>/shared-with-me/<name>/` (existing files are skipped, folders merged, so a re-run only
+fetches what is missing). Shared Docs and Sheets go to phase 2 like your own.
+`<out>/shared-with-me/manifest.json` lists every item, the Docs and Sheets, errors, and the owner
+(e-mail) of each shared item.
+
+- The official CLI finds a shared item by its **name**. If two items shared with you have the
+  same name, only the one the CLI resolves is downloaded; the others are listed as "manual
+  download needed" with their IDs in the manifest. Download those in the web app. A shared Doc
+  or Sheet is not affected (phase 2 opens it by its ID).
+- **Opening a shared Doc or Sheet in phase 2 shows you as present in the document to its owner
+  and other viewers**, exactly as when you open it in the web app.
+
+### Trash inventory (`--include trash`)
+
+Off by default. Lists the top level of `/trash` and `/photos-trash` and writes
+`<out>/trash/inventory.json` and `<out>/photos-trash/inventory.json` with each item's name, ID,
+type, media type, sizes and trash time where the CLI prints them. **Nothing in the trash is
+downloaded or restored**: restoring would change your account, and downloading trashed items is
+not possible with the official CLI. If anything there matters, restore it in the Proton web app
+and run the export again.
+
+### Verifying an export (`--verify`)
+
+```sh
+pnpm dev --out ~/Exports/proton --verify
+```
+
+Checks the export on disk without any network access: every Doc and Sheet export against the
+size and SHA-256 in its `.manifest.json`, and every file named in takeout's manifests for
+presence. Takeout's own manifests record no size or checksum, so phase 1 files are checked for
+existence only (the official CLI verifies content while downloading); the summary says so. Prints
+ok / mismatch / missing counts (`--verbose` lists the affected files) and exits 1 on any problem.
 
 ### Phase 2: Docs and Sheets
 
@@ -146,8 +194,24 @@ pnpm dev --out ~/Exports/proton --only-docs
 - A document that opens behind a dialog (for example "is in trash") is skipped and a screenshot
   is saved under `<out>/_errors/` (unless `--no-screenshots`).
 - `--only-docs` skips preflight and phase 1 and reads the queue from an existing
-  `<out>/exporter-manifest.json`. `--skip-docs` stops after phase 1, without a browser.
+  `<out>/exporter-manifest.json`, or, when there is none yet, from the Docs and Sheets found by a
+  dry run in `<out>/dry-run.json`. `--skip-docs` stops after phase 1, without a browser.
 - The browser only reaches `proton.me` and its subdomains; every other request is blocked.
+
+**A first small test.** Before exporting everything, try phase 2 on one or two documents:
+
+```sh
+# 1. A quick look without downloads, two folder levels deep:
+pnpm dev --out ~/Exports/proton --dry-run --max-depth 2
+# 2. Export just the first queued Doc or Sheet from that dry run (reads <out>/dry-run.json
+#    when there is no exporter-manifest.json yet):
+pnpm dev --out ~/Exports/proton --only-docs --limit 1
+# ... or one particular document by its uid (from dry-run.json or exporter-manifest.json):
+pnpm dev --out ~/Exports/proton --only-docs --uid '<volumeId>~<linkId>'
+```
+
+`--limit <n>` exports only the first `n` queued documents and `--uid <uid>` (repeatable) only the
+given ones; the rest stay queued for a later run, and finished documents are skipped then.
 
 **Logging in.** The tool never logs in for you and never sees your password. The browser keeps
 its own profile, by default `~/.local/share/proton-drive-exporter/browser-profile` on Linux
@@ -166,9 +230,9 @@ web session, cookies and cache of that profile). The summary prints what was rem
 Main options: `--out <dir>`, `--include <section>` (repeatable: `my-files`, `devices`, `photos`,
 `revisions`, `shared-with-me`, `trash`), `--docs-formats <list>`, `--sheets-formats <list>`,
 `--pace <min>-<max>`, `--headless`, `--browser-channel <chromium|chrome|msedge>`,
-`--logout-after`, `--ephemeral-profile`, `--dry-run`, `--only-docs`, `--skip-docs`,
-`--non-interactive`, `--cli-path <path>`, `--allow-unverified-cli`, `--no-screenshots`,
-`--verbose`.
+`--logout-after`, `--ephemeral-profile`, `--dry-run`, `--max-depth <n>`, `--only-docs`,
+`--limit <n>`, `--uid <uid>`, `--skip-docs`, `--verify`, `--non-interactive`,
+`--cli-path <path>`, `--allow-unverified-cli`, `--no-screenshots`, `--verbose`.
 
 ## Development and AI assistance
 

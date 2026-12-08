@@ -47,7 +47,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - ESLint forbids keyboard input, typing, script injection, cookie access and direct clicks in
   `src/docsExport/`.
 
+- `--include shared-with-me`: lists the items shared with you and their folders with
+  `filesystem list` (folders below a shared item are addressed by node UID), downloads each one
+  with `filesystem download -f skip -d merge` into `<out>/shared-with-me/<name>/`, writes
+  `<out>/shared-with-me/manifest.json` (items, skipped items, errors, and the owner of each
+  shared item) and queues shared Docs and Sheets for phase 2. Shared items with the same name:
+  the one the CLI resolves (checked with `filesystem info`) is downloaded, the others are
+  reported as "manual download needed".
+- `--include trash`: inventory of `/trash` and `/photos-trash` in `<out>/trash/inventory.json`
+  and `<out>/photos-trash/inventory.json`. Nothing is downloaded or restored.
+- `--verify`: checks an export on disk without network access: Docs/Sheets exports against the
+  size and SHA-256 in their sidecars, files named in takeout's manifests for presence. Exit code
+  1 on any problem.
+- `--max-depth <n>` for the dry run; a note that each folder costs one CLI call (about 5 s).
+- Progress: non-interactive runs print a progress line at most every 5 s (folders listed and
+  Docs/Sheets found in the dry run; `i/N` documents with exported, skipped and failed counts in
+  phase 2), never names. The interactive spinners show the elapsed time.
+- An interactive run ends with the equivalent `--non-interactive` command line.
+- Phase 2 test helpers: `--limit <n>`, `--uid <uid>` (repeatable), and `--only-docs` reading the
+  queue from `dry-run.json` when there is no `exporter-manifest.json`.
+- Redacted real-shape fixtures of the official CLI 0.9.0 output in `test/fixtures/real/`.
+
 ### Changed
 
+- Node schemas follow the shapes verified against the official CLI 0.9.0: `keyAuthor`,
+  `nameAuthor`, `directRole`, `ownedBy`, lowercase `type`, `isShared`, `isSharedByUrl`,
+  `creationTime`, `modificationTime` are required; `parentUid`, `mediaType`, `folder` and
+  `treeEventScopeId` are optional; extra fields pass through. `filesystem info --json` is parsed
+  as one node object.
+- Takeout skipped items may have `originalName: null` (a name that could not be decrypted), as
+  upstream writes it; such a section manifest no longer fails to parse.
+- `exporter-manifest.json`: `cli` and `phase1` are null when no takeout ran (only opt-in sections,
+  or `--only-docs` from `dry-run.json`); new `sharedWithMe` and `trash` summaries.
+- A run with only `--include shared-with-me` and/or `--include trash` no longer needs a takeout
+  section.
 - `exporter-manifest.json`: `phase2.status` is now `pending`, `completed`,
   `completed-with-errors` or `aborted` (was `not-implemented`), and `phase2.report` was added.

@@ -122,6 +122,10 @@ first headed prototype. Record the answer in this file.
       on stdout (the source suggests progress goes to stderr when `--json` is set).
 - [ ] Whether `filesystem list --json` of `/shared-with-me` includes `ownedBy.email` for
       shared roots, and whether `type` values are lowercase strings.
+      PARTLY VERIFIED 2026-12-08: `type` is the lowercase string `"folder"` and `ownedBy.email` is
+      present for the owner's own folders. `/shared-with-me` is EMPTY on this account (`[]`,
+      exit 0), so the shape of shared roots (owner e-mail, `directRole`, `membership`) is still
+      unverified; the code treats `ownedBy.email` as optional.
 - [ ] Whether a viewer-only shared Doc shows the Download submenu in the editor.
 - [ ] Behaviour of the editor for a Doc that was never opened (no commit): does the
       dropdown appear and does docx export succeed.
@@ -198,7 +202,76 @@ mock page in `test/e2e-mock/page/`; nothing below has been checked against real 
 - Help texts: takeout "never changes anything in your account ... Proton Docs or Sheets are not
   supported yet"; download "Proton Docs or Sheets will be skipped."
 - Still unverified: `takeout run --json` stdout, section manifest contents, file-node JSON,
-  `filesystem info --json` shape, every editor/browser assumption in section 3.
+  every editor/browser assumption in section 3. (`filesystem info --json` shape: see 3b.)
+- CORRECTION (3b, from the 0.9.0 source): a node UID replaces a name only BELOW a section root.
+  The first segment after `/shared-with-me/` is matched by name (or by UID only when the name is
+  unreadable). Shared roots therefore cannot always be addressed by UID; see 3b.
+
+### 3b. Verified on 2026-12-08 for M3 (real read-only calls, results redacted)
+
+Real calls made, one at a time, all exit 0: `filesystem info /my-files --json`,
+`filesystem list /my-files --json`, `filesystem list /my-files/<FOLDER-UID> --json`,
+`filesystem list /shared-with-me --json`, `filesystem list /trash --json`,
+`filesystem list /photos-trash --json`, and `--help` of `filesystem list|download|info`.
+Redacted copies (names, e-mails, `deprecatedShareId` replaced, IDs swapped for synthetic ones of
+the same format) are in `test/fixtures/real/`.
+
+- `filesystem info <path> --json` prints ONE node object at the top level (no array, no `node`
+  wrapper), same fields as a listing element. Redacted shape of the `/my-files` root:
+  `{"uid":"<vol>~<link>","name":{"ok":true,"value":"<redacted>"},"keyAuthor":{"ok":true,
+  "value":"<redacted>"},"nameAuthor":{"ok":true,"value":"<redacted>"},"directRole":"admin",
+  "ownedBy":{"email":"<redacted>"},"type":"folder","isShared":true,"isSharedByUrl":false,
+  "creationTime":"<ISO>","modificationTime":"<ISO>","folder":{"isImported":false},
+  "deprecatedShareId":"<redacted>","treeEventScopeId":"<vol>"}`. The section root has no
+  `parentUid`. A folder has no `mediaType`. No `activeRevision` on folders.
+- Listing elements (17 folders seen): always `uid`, `parentUid`, `name`, `keyAuthor`,
+  `nameAuthor`, `directRole`, `ownedBy{email}`, `type`, `isShared`, `isSharedByUrl`,
+  `creationTime`, `modificationTime`, `folder{isImported}`, `treeEventScopeId`; sometimes
+  `deprecatedShareId` and `folder.claimedModificationTime`. UIDs are 22~22 characters.
+- A UID segment addresses a folder below a section root: `filesystem list /my-files/<UID>`
+  returned that folder's children (their `parentUid` equals the UID).
+- `/shared-with-me`, `/trash` and `/photos-trash` are all empty on this account: the shapes of
+  shared roots and trashed nodes are NOT verified.
+- Help (0.9.0): `filesystem list [-t TYPE] path` with TYPE file|folder|album|photo;
+  `filesystem info path` "full node metadata including latest revision details";
+  `filesystem download [-f STRATEGY] [-d STRATEGY] path... localFolder`. All three say "When
+  name cannot be decrypted or conflicts with other node(s), node UIDs can be used instead".
+
+Read from the official CLI source at tag `cli/v0.9.0` (github.com/ProtonDriveApps/sdk), NOT
+checked against a real run:
+- paths.ts: `getSharedWithMeRootFolder` matches the first segment with `getName(node)` (the
+  name, or the UID when the name is empty or unreadable), first match wins. Later segments that
+  match `isNodeUid` (`22~22` or `88-108~88-108` chars) resolve with `sdk.getNode(uid)`, without
+  checking the parent. Hence M3 addresses a shared root by its name (escaped `\/`), by UID only
+  when unreadable, confirms duplicate names with `filesystem info`, and walks below the root by
+  UID. `/trash/<x>` is resolved by name and deeper paths are refused.
+- transferQueue.ts: `filesystem download <remote> <localFolder>` writes the node to
+  `<localFolder>/<sanitised name>` (illegal characters `<>:"|?*\/` and control characters
+  become `_`). localPath.ts: a local folder argument containing `*?[{` is expanded as a glob.
+  commandFileSystemDownload.ts: with `--json` there is no progress bar and no interactive
+  conflict prompt; the transfer summary is printed as JSON; any failed item exits non-zero.
+- exportNode.ts / transferManifest.ts: takeout per-file manifest `<file>.manifest.json` =
+  `{originalName|null, error?, uid, keyAuthor{email,verified,error?}, nameAuthor, mediaType?,
+  latestRevision?{uid, contentAuthor, extendedAttributes, creationTime, path:"./<file>"},
+  previousRevisions?, failedRevisions?}`, with NO size and NO checksum. With revisions, a file
+  becomes a folder with `manifest.json` inside. Section manifest items/skippedItems carry
+  `originalName: string | null`, `path` (relative to the section root), `uid`; errors
+  `{path?, uid?, error: string}`. Run manifest sections: `{path, failures, transferSummary}`.
+
+Still unverified after M3 (need a real account with such data, or a real download):
+- [ ] Shape of `/shared-with-me` roots (owner e-mail present? `directRole` values, `membership`).
+- [ ] That a shared root with a readable name resolves by name and its subfolders by UID, and
+      that `filesystem info /shared-with-me/<name>` returns the root the download would use.
+- [ ] Where `filesystem download` really writes a shared folder (expected
+      `<out>/shared-with-me/<local name>/<sanitised root name>/...`), and what its `--json`
+      summary on stdout looks like. Phase 2 places shared Docs/Sheets at that predicted path.
+- [ ] Shape of trashed nodes (`trashTime`? sizes?) in `/trash` and `/photos-trash` listings.
+- [ ] File-node fields (`activeRevision.claimedSize` etc.): the dry run byte totals and the
+      trash inventory sizes rely on the SDK type only.
+- [ ] Takeout per-file manifest and section manifest contents in a real takeout (source-read
+      only); `--verify` treats an unknown per-file manifest shape as existence-only.
+- [ ] Wall time per CLI call: measured ~4-8 s per invocation by the owner (Bun start-up plus
+      session); the dry run note says "about 5 s".
 
 ## 4. Milestones with acceptance criteria
 
@@ -311,3 +384,14 @@ M5 v0.1.0 release.
   tests can never launch a browser, and the test is stubbed.
 - Everything about the real editor remains UNVERIFIED (section 3). Next: first headed export of
   one real Doc and one real Sheet with the owner present, then tick or fix.
+
+2026-12-08, M3 hardening (reviewed and accepted 2026-12-08: all five checks re-run by the maintainer; paths.ts, shared download argv, verify.ts and the redacted real fixtures read; grep confirms no names or emails in fixtures)
+- Added: progress lines (non-interactive at most every 5 s, counts only), dry-run pace note and
+  `--max-depth`, equivalent non-interactive command at the end of an interactive run,
+  shared-with-me enumeration/download/manifest, trash inventory, `--verify`, `--limit`, `--uid`,
+  `--only-docs` from `dry-run.json`, schemas tightened to the verified node shape.
+- Verified with real read-only calls: only what section 3b lists. The shared-with-me download,
+  the trash inventory on a non-empty trash, `--verify` on a real takeout and every phase 2 path
+  were tested only with stubbed CLIs and fixtures.
+- Deviation from the brief: shared roots are not "always addressed by UID" (0.9.0 resolves the
+  root segment by name, see 3b); duplicate names fall back to PLAN 3.1b "manual download needed".
