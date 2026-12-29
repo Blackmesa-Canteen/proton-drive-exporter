@@ -8,7 +8,7 @@
 # ---------------------------------------------------------------------------------------------
 # Build: compile TypeScript, then install production dependencies only into a clean folder.
 # ---------------------------------------------------------------------------------------------
-FROM docker.io/library/node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
+FROM docker.io/library/node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS build
 ENV CI=true
 WORKDIR /src
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -28,7 +28,7 @@ RUN cp /src/package.json /src/pnpm-lock.yaml /src/pnpm-workspace.yaml ./ \
 # Runtime: Node, Playwright Chromium, a virtual display with a web viewer, gpg + pass for the
 # official CLI's session, and the official CLI itself (checksum-verified).
 # ---------------------------------------------------------------------------------------------
-FROM docker.io/library/node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS runtime
+FROM docker.io/library/node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS runtime
 
 # The publishing workflow passes the version; keep this default equal to the newest key in
 # cli-checksums.json.
